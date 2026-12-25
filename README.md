@@ -1,2 +1,158 @@
-# workflow-policy-audit
-Read-only, offline Python policy review for authorized local GitHub Actions workflows.
+# Workflow Policy Audit
+
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square)](https://www.python.org/)
+[![Scope](https://img.shields.io/badge/Scope-offline%20defensive-178260?style=flat-square)](#scope)
+[![Version](https://img.shields.io/badge/Version-1.0.0-334155?style=flat-square)](CHANGELOG.md)
+
+**A small, transparent, local GitHub Actions configuration reviewer.**
+
+> Ayamil Defense · defensive software engineering. This tool reviews literal workflow settings from an authorized local checkout. It never visits a URL, runs a workflow, loads an action, or reads credential stores. A finding is a review prompt, not evidence of an exploitable vulnerability.
+
+[Quick start](#quick-start) · [Policy rules](#policy-rules) · [Example results](#example-results) · [Exit codes](#exit-codes) · [Operating guide](docs/OPERATING_GUIDE.md) · [Changelog](CHANGELOG.md)
+
+## Why this project exists
+
+Reviewing changes to an automation pipeline can be repetitive. This command provides a focused, deterministic checklist for explicit token permissions, dependency references and reasonable job time budgets. It is intended for a maintainer reviewing their own source before committing a change, or for a reviewer working from an approved local copy.
+
+| Policy area | What this tool examines | What it does **not** establish |
+|---|---|---|
+| Permissions | Literal workflow/job declarations and inheritance | The true effective permissions of a running token |
+| Dependencies | Literal external action and reusable workflow pins; container digest-shaped references | Identity, provenance, existence, integrity or safety of the dependency |
+| Time budgets | Explicit runner jobs' integer timeouts and unknown dynamic values | Actual runtime or resource consumption |
+| Input validation | Bounded UTF-8 YAML and selected structural fields | Full GitHub Actions schema validity |
+
+## Quick start
+
+Python 3.10 or later, a shell and one dependency are required. Initial dependency installation may use your approved package index; **the audit command itself is offline**. A pre-provisioned local environment with PyYAML 6.0.3 can run without network connectivity.
+
+### Linux/macOS
+
+From an authorized checkout of this project:
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+python workflow_policy_audit.py --version
+python workflow_policy_audit.py examples/clean --fail-on warning
+```
+
+### Windows PowerShell
+
+No activation or policy change required:
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe workflow_policy_audit.py --version
+.\.venv\Scripts\python.exe workflow_policy_audit.py examples\clean --fail-on warning
+```
+
+### Review your authorized repository
+
+Supply the **repository root**, not a file or a URL. Only immediate `.yml` / `.yaml` files under `.github/workflows` are examined.
+
+```sh
+python workflow_policy_audit.py /path/to/local/checkout
+python workflow_policy_audit.py /path/to/local/checkout --format json
+python workflow_policy_audit.py /path/to/local/checkout --fail-on warning --max-timeout 60
+```
+
+For a release pipeline with an independently reviewed need for a specific write scope, repeat `--allow-write` for each permitted scope:
+
+```sh
+python workflow_policy_audit.py /path/to/local/checkout --allow-write pages --allow-write id-token
+```
+
+This adjusts only review policy. It never grants permissions, modifies your workflow, or changes repository settings. Always keep exceptions narrowly scoped and recorded in your own review process. `write-all` remains an error.
+
+## Policy rules
+
+| Code | Level | Meaning and suggested review |
+|---|---|---|
+| PERM001 | Error | Broad write declaration. Replace it with explicit least-privilege scopes. |
+| PERM002 | Warning | Broad read declaration. Review whether a narrower scope is sufficient. |
+| PERM003 | Error | Write level on a scope not present in your explicit local allow list. Review why it is required. |
+| PERM004 | Error | Neither the job nor workflow has an explicit declaration. Make the intended policy visible. |
+| REF001 | Error | External action/reusable workflow lacks a full SHA-shaped literal pin. Review and pin the intended source revision. |
+| REF002 | Error | Container reference lacks a SHA-256-digest-shaped literal pin. Review source and digest before pinning. |
+| REF003 | Warning | Local action/reusable workflow reference. Local referenced content remains outside this audit. |
+| TIME001 | Warning | No explicit runner job timeout. Select a reasonable bound. |
+| TIME002 | Warning | Job timeout exceeds your `--max-timeout` value. |
+| TIME003 | Warning | Dynamic runner job timeout; not evaluated locally. |
+
+An empty `permissions: {}` is a valid explicit declaration. If a job has its own declaration, it is reviewed directly; otherwise the workflow declaration applies for this policy check. The command reports a root declaration once even when jobs override it. A reusable workflow call is checked for a reference pin but not audited recursively, so its timeout is not assumed.
+
+## Example results
+
+Fixtures are harmless synthetic examples, not runnable production pipelines. A clean example:
+
+```text
+Files: 1; errors: 0; warnings: 0; input errors: 0.
+```
+
+A review example:
+
+```sh
+python workflow_policy_audit.py examples/review --fail-on warning
+```
+
+```text
+WARNING PERM002 ".github/workflows/check.yml" workflow.permissions: Review whether explicit per-scope read permissions would suffice.
+WARNING TIME002 ".github/workflows/check.yml" job[1]: Review timeout: exceeds the selected policy maximum.
+Files: 1; errors: 0; warnings: 2; input errors: 0.
+```
+
+Each job and step location is a 1-based position in source order. Values, shell commands, action repository names and absolute paths are not included in report contents. Workflow filenames appear as repository-relative strings; review report privacy before sharing.
+
+## Exit codes
+
+| Code | Meaning |
+|---:|---|
+| 0 | No policy finding at selected failure threshold and all inputs processed |
+| 1 | Policy findings at selected threshold |
+| 2 | Invalid input, unreadable/missing workflow directory, unsupported syntax, parser/dependency problem, or exceeded limit; report is incomplete |
+
+Default threshold is error. Set `--fail-on warning` when any review finding should block the gate. In JSON mode the output has a versioned `schema`, number of discovered `files`, severity `counts`, `findings`, `input_errors`, and `exit_code`. The process exit code, not merely the counts, is authoritative. Do not mark an incomplete report as passing.
+
+## Scope
+
+- Local, read-only, owner-authorized files; no network requests or subprocess execution.
+- No runtime policy verification, credential discovery, code inspection, or action execution.
+- Standard YAML subset; aliases, anchors, explicit tags, duplicate map keys, complex/non-string keys and multiple documents are rejected. A successful report does not validate every GitHub-supported field.
+- Bounded input: 1 MiB per workflow, 200 workflow files, 10,000 directory entries, 16 MiB aggregate UTF-8 text, 50,000 YAML parser events and 40 nested collections per workflow, 10,000 total findings. An exceeded limit is a failing input error, not a partial success.
+- Ordinary files and directories only; symbolic links/reparse points are rejected, and file identity and size are checked when reading. Use a stable local checkout: no snapshot isolation against concurrent directory changes.
+- No nested workflow directories or implicit repository traversal. No automatic fixes, no action metadata fetching, no declaration of vulnerability or proof of security.
+- Dynamic expressions and transitive dependencies need a separate authorized human review.
+
+## Testing
+
+```sh
+python -m unittest discover -s tests -v
+python workflow_policy_audit.py . --fail-on warning
+python workflow_policy_audit.py examples/clean --fail-on warning
+```
+
+The included CI definition runs the tests and strict self-audit on Ubuntu and Windows with Python 3.10 and 3.13. It uses explicit read permissions, bounded timeout and SHA-pinned workflow references; local test results do not stand in for actual remote CI outcomes.
+
+## Project map
+
+```text
+workflow_policy_audit.py     bounded parser, rules and CLI
+requirements.txt             pinned runtime dependency
+examples/clean/              synthetic strict-pass fixture
+examples/review/             synthetic review fixture
+tests/test_audit.py           parser, policy and CLI regression tests
+docs/OPERATING_GUIDE.md       detailed usage and interpretation
+.github/workflows/tests.yml  multi-platform CI definition
+CHANGELOG.md                 version history
+```
+
+## References
+
+- [GitHub Actions workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)
+- [GitHub Actions secure use reference](https://docs.github.com/en/actions/reference/security/secure-use)
+
+The policy is intentionally smaller than those references. It is not a compliance certification, official GitHub product, or substitute for manual review.
+
+Developed by [Ayamil](https://ayamilcoders.com/) [Defense](https://github.com/ayamil-defense).

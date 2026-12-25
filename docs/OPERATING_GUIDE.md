@@ -1,0 +1,54 @@
+# Operating guide
+
+## Before a review
+
+1. Obtain a stable local checkout you own or have explicit authorization to assess.
+2. Inspect the intended folder and ensure `.github/workflows` uses ordinary local directories. Do not point this program to unrelated personal or system directories.
+3. Use a trusted Python 3.10+ environment and the pinned dependency in `requirements.txt`. Initial installation is separate from the offline audit. Windows PowerShell can invoke `.\.venv\Scripts\python.exe` directly without modifying execution policy.
+4. Run `python workflow_policy_audit.py examples/clean --fail-on warning`; expect exit 0.
+
+## Choose a threshold
+
+Run the default policy first; errors fail, warnings remain visible. For a fully explicit review gate, set `--fail-on warning`. Use `--max-timeout 1..360` to select a sensible upper bound in minutes. The default is 120 minutes.
+
+For a specific workflow that genuinely needs write permission, use the narrowest documented permission as `--allow-write NAME`. Repeat the switch as needed. This is a local policy allow-list, not enforcement of actual GitHub settings. Run each independently authorized checkout by itself; exceptions for one project should not become a blanket exception.
+
+## Review the findings
+
+- Read `file`, `code`, `level` and structural `location`. Job and step positions start at one and use YAML source order, so use your local editor to locate the setting.
+- Review the corresponding declaration from official GitHub documentation. Narrow permissions, verify approved reference identity before pinning and consider sensible job timeouts.
+- The output does not print YAML values, shell scripts, action names, or resolved paths, but a workflow filename alone can be sensitive. Keep output local unless sharing is authorized.
+- Local reference warnings indicate a file boundary, not an automatic failure of that dependency. Verify the referenced resource in a separate local review.
+- A syntactically pinned external reference is not a verification of that revision. This command never fetches the referenced code, checks provenance, evaluates expressions, resolves reusable workflows, or executes a job.
+- When an input error occurs, address the issue or perform a manual review. No partial report is successful.
+
+## Reporting and repeatability
+
+`--format json` writes deterministic JSON to standard output. Use shell redirection only if desired:
+
+```sh
+python workflow_policy_audit.py /path/to/authorized/repo --format json > audit-report.json
+```
+
+On PowerShell, use the same switch after the Python executable path; inspect `$LASTEXITCODE` immediately following the command, or `echo $?` in a POSIX shell. Keep a record of the command policy flags alongside the report. Re-run the same flags after changes and compare rule codes and source positions.
+
+Report fields:
+- `schema`: output contract version (1).
+- `files`: number of discovered candidate files, even when later processing stops due to a limit.
+- `counts`: number of policy errors and warnings, not parser errors.
+- `findings`: fixed advice with relative filename and structural location.
+- `input_errors`: sanitized explanation, potentially with a filename, or null for directory-level problems.
+- `exit_code`: 0 pass, 1 selected threshold failed, 2 incomplete or invalid input.
+
+## Maintenance and regression checks
+
+Run the commands below from the tool directory:
+
+```sh
+python -m unittest discover -s tests -v
+python workflow_policy_audit.py . --fail-on warning
+python workflow_policy_audit.py examples/clean --fail-on warning
+python workflow_policy_audit.py examples/review --fail-on warning
+```
+
+The final command intentionally returns 1. Review the bounds and limitations in the main README before adapting this tool. Keep a fixed policy version, run synthetic fixtures for new rules, and document why every new finding exists. Never add real secrets, raw client workflow content, externally targeted checks or offensive automation to the fixtures.

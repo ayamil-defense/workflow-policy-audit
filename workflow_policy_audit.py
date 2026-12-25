@@ -1,0 +1,308 @@
+"""Read-only, offline review of literal GitHub Actions workflow settings."""
+from __future__ import annotations
+
+import argparse
+import copy
+from dataclasses import asdict, dataclass
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+
+try:
+    import yaml
+except ImportError:
+    yaml = None
+
+VERSION = "1.0.0"
+MAX_BYTES = 1024 * 1024
+MAX_FILES = 200
+MAX_ENTRIES = 10_000
+MAX_EVENTS = 50_000
+MAX_DEPTH = 40
+MAX_TOTAL_BYTES = 16 * 1024 * 1024
+MAX_FINDINGS = 10_000
+SHA = re.compile(r"[0-9a-fA-F]{40}\Z")
+DIGEST = re.compile(r"docker://[^@\s]+@sha256:[0-9a-fA-F]{64}\Z")
+ACTION_NAME = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[^@\s]+)?\Z")
+JOB_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*\Z")
+WRITE_KEYS = (
+    "actions", "attestations", "checks", "contents", "deployments", "discussions",
+    "id-token", "issues", "models", "packages", "pages", "pull-requests",
+    "security-events", "statuses", "artifact-metadata",
+)
+
+
+class InputError(ValueError):
+    """An unsupported or unsafe local input; error text never includes YAML values."""
+
+
+if yaml is not None:
+    class LiteralLoader(yaml.SafeLoader):
+        """Keep the Actions 'on' key as a string; reject duplicate mappings."""
+        yaml_implicit_resolvers = copy.deepcopy(yaml.SafeLoader.yaml_implicit_resolvers)
+
+        def construct_mapping(self, node, deep=False):
+            if not isinstance(node, yaml.MappingNode):
+                raise InputError("expected mapping")
+            result = {}
+            for k, v in node.value:
+                key = self.construct_object(k, deep=deep)
+                # Numeric matrix values are allowed but mapping keys must be strings.
+                if not isinstance(key, str) or key in result:
+                    raise InputError("unsupported mapping key or duplicate key")
+                result[key] = self.construct_object(v, deep=deep)
+            return result
+
+    for first, resolvers in list(LiteralLoader.yaml_implicit_resolvers.items()):
+        LiteralLoader.yaml_implicit_resolvers[first] = [
+            (tag, pattern) for tag, pattern in resolvers
+            if tag != "tag:yaml.org,2002:bool"
+        ]
+    LiteralLoader.add_implicit_resolver(
+        "tag:yaml.org,2002:bool",
+        re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"),
+        list("tTfF"),
+    )
+
+
+@dataclass(frozen=True)
+class Finding:
+    file: str
+    level: str
+    code: str
+    location: str
+    advice: str
+
+
+def read_file(path: Path) -> str:
+    """Bounded ordinary file read, no symlinks or Windows reparse points."""
+    try:
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode) or before.st_size > MAX_BYTES or is_reparse(before):
+            raise InputError("not a bounded ordinary file")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        flags |= getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(opened.st_mode) or opened.st_size > MAX_BYTES
+                    or is_reparse(opened)
+                    or (before.st_dev, before.st_ino) != (opened.st_dev, opened.st_ino)):
+                raise InputError("file changed or was too large")
+            data = stream.read(MAX_BYTES + 1)
+            after = os.fstat(stream.fileno())
+            if (len(data) > MAX_BYTES or len(data) != opened.st_size
+                    or (after.st_size, after.st_mtime_ns) != (opened.st_size, opened.st_mtime_ns)):
+                raise InputError("file changed or was too large")
+        return data.decode("utf-8-sig")
+    except (OSError, UnicodeError) as exc:
+        raise InputError("cannot read bounded UTF-8 file") from exc
+
+
+def is_reparse(info):
+    return bool(getattr(info, "st_file_attributes", 0) & 0x400)
+
+
+def safe_directory(path: Path):
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or is_reparse(info):
+        raise InputError("workflow path must use ordinary directories")
+
+
+def discover(root: Path):
+    # Reject symlink/reparse ancestry including the supplied root. This is not a
+    # protection from another process maliciously swapping directory entries.
+    root = Path(os.path.abspath(root))
+    try:
+        for parent in reversed(root.parents):
+            safe_directory(parent)
+        safe_directory(root)
+        dot = root / ".github"
+        safe_directory(dot)
+        directory = dot / "workflows"
+        safe_directory(directory)
+        files = []
+        with os.scandir(directory) as entries:
+            for n, entry in enumerate(entries, 1):
+                if n > MAX_ENTRIES:
+                    raise InputError("directory entry limit exceeded")
+                if Path(entry.name).suffix.lower() not in (".yml", ".yaml"):
+                    continue
+                if len(files) >= MAX_FILES:
+                    raise InputError("workflow file limit exceeded")
+                files.append(Path(entry.path))
+        if not files:
+            raise InputError("no workflow files found")
+        return sorted(files, key=lambda p: p.name)
+    except OSError as exc:
+        raise InputError("cannot enumerate workflow directory") from exc
+
+
+def parse_workflow(source: str):
+    if yaml is None:
+        raise InputError("PyYAML must be installed")
+    # Separate event walk prevents unsafe object reconstruction and bounds
+    # resource use before object construction. Reject aliases and tags explicitly.
+    depth = 0
+    try:
+        for i, e in enumerate(yaml.parse(source, Loader=LiteralLoader), 1):
+            if i > MAX_EVENTS:
+                raise InputError("YAML event limit exceeded")
+            if getattr(e, "anchor", None) is not None:
+                raise InputError("YAML anchors and aliases are unsupported")
+            if getattr(e, "tag", None) is not None:
+                raise InputError("explicit YAML tags are unsupported")
+            if isinstance(e, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
+                depth += 1
+                if depth > MAX_DEPTH:
+                    raise InputError("YAML depth limit exceeded")
+            if isinstance(e, (yaml.MappingEndEvent, yaml.SequenceEndEvent)):
+                depth -= 1
+        obj = yaml.load(source, Loader=LiteralLoader)
+    except (yaml.YAMLError, ValueError, OverflowError, TypeError, RecursionError) as exc:
+        if isinstance(exc, InputError):
+            raise
+        raise InputError("unsupported or malformed YAML") from exc
+    if not isinstance(obj, dict) or not isinstance(obj.get("jobs"), dict) or not obj["jobs"]:
+        raise InputError("expected workflow with nonempty jobs mapping")
+    event = obj.get("on")
+    if not isinstance(event, (dict, list, str)) or not event:
+        raise InputError("expected nonempty workflow event key")
+    if isinstance(event, list) and any(not isinstance(x, str) for x in event):
+        raise InputError("invalid workflow event list")
+    return obj
+
+
+def audit_document(doc, name, allowed_write=(), max_timeout=120):
+    results = []
+
+    def add(level, code, location, advice):
+        if len(results) >= MAX_FINDINGS:
+            raise InputError("finding limit exceeded")
+        results.append(Finding(name, level, code, location, advice))
+
+    def permissions(value, location):
+        if value == "write-all":
+            add("error", "PERM001", location, "Replace broad write access with explicit minimum permissions.")
+        elif value == "read-all":
+            add("warning", "PERM002", location, "Review whether explicit per-scope read permissions would suffice.")
+        elif isinstance(value, dict):
+            for scope, access in value.items():
+                if access not in ("read", "write", "none"):
+                    raise InputError("unsupported permissions setting")
+                if access == "write" and scope not in allowed_write:
+                    add("error", "PERM003", location, "Review a write scope not explicitly allowed by this policy.")
+        else:
+            raise InputError("unsupported permissions setting")
+
+    def reference(value, location, reusable=False):
+        if not isinstance(value, str) or not value.strip():
+            raise InputError("uses must be a literal nonempty string")
+        if value.startswith("./"):
+            add("warning", "REF003", location, "Local reference is outside this file-only check; review it separately.")
+            return
+        if value.startswith("docker://"):
+            if reusable:
+                raise InputError("unsupported reusable workflow reference")
+            if not DIGEST.fullmatch(value):
+                add("error", "REF002", location, "Pin the container to a reviewed immutable digest.")
+            return
+        remote, marker, ref = value.rpartition("@")
+        if not marker or not ACTION_NAME.fullmatch(remote) or not SHA.fullmatch(ref):
+            add("error", "REF001", location, "Pin the external action or workflow to a reviewed full commit SHA.")
+
+    def timeout(value, location):
+        if value is None:
+            add("warning", "TIME001", location, "Set a bounded job timeout appropriate for the workload.")
+        elif type(value) is int:
+            if value <= 0:
+                raise InputError("timeout must be positive")
+            if value > max_timeout:
+                add("warning", "TIME002", location, "Review timeout: exceeds the selected policy maximum.")
+        elif isinstance(value, str) and value.strip().startswith("${{"):
+            add("warning", "TIME003", location, "Dynamic timeout cannot be evaluated offline.")
+        else:
+            raise InputError("unsupported job timeout")
+
+    if "permissions" in doc:
+        permissions(doc["permissions"], "workflow.permissions")
+    for position, (job_id, job) in enumerate(doc["jobs"].items(), 1):
+        if not JOB_KEY.fullmatch(job_id) or not isinstance(job, dict):
+            raise InputError("invalid job key or mapping")
+        loc = f"job[{position}]"
+        if "permissions" in job:
+            permissions(job["permissions"], loc + ".permissions")
+        elif "permissions" not in doc:
+            add("error", "PERM004", loc, "Declare explicit job or workflow token permissions.")
+        if "uses" in job:
+            if "steps" in job or "runs-on" in job:
+                raise InputError("reusable workflow job cannot include steps/runs-on")
+            reference(job["uses"], loc + ".uses", reusable=True)
+            continue
+        if "runs-on" not in job or not isinstance(job.get("steps"), list) or not job["steps"]:
+            raise InputError("runner job needs runs-on and nonempty steps")
+        timeout(job.get("timeout-minutes"), loc)
+        for n, step in enumerate(job["steps"], 1):
+            if not isinstance(step, dict) or ("uses" in step) == ("run" in step):
+                raise InputError("step must have exactly one uses or run key")
+            if "uses" in step:
+                reference(step["uses"], loc + f".step[{n}].uses")
+    return results
+
+
+def scan(root, allowed_write=(), max_timeout=120):
+    try:
+        files = discover(root)
+    except InputError as e:
+        return [], [{"file": None, "error": str(e)}], 0
+    findings, errors = [], []
+    total_bytes = 0
+    for f in files:
+        relative = ".github/workflows/" + f.name
+        try:
+            source = read_file(f)
+            total_bytes += len(source.encode("utf-8"))
+            if total_bytes > MAX_TOTAL_BYTES:
+                errors.append({"file": relative, "error": "aggregate input limit exceeded"})
+                break
+            batch = audit_document(parse_workflow(source), relative, allowed_write, max_timeout)
+            if len(findings) + len(batch) > MAX_FINDINGS:
+                errors.append({"file": relative, "error": "aggregate finding limit exceeded"})
+                break
+            findings.extend(batch)
+        except InputError as e:
+            errors.append({"file": relative, "error": str(e)})
+    return findings, errors, len(files)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path, help="authorized local repository directory")
+    parser.add_argument("--format", choices=("text", "json"), default="text")
+    parser.add_argument("--fail-on", choices=("warning", "error"), default="error")
+    parser.add_argument("--max-timeout", type=int, default=120, help="maximum desired job minutes (default 120)")
+    parser.add_argument("--allow-write", choices=WRITE_KEYS, action="append", default=[], help="allow a reviewed write scope; repeat as needed")
+    parser.add_argument("--version", action="version", version=VERSION)
+    args = parser.parse_args(argv)
+    if not 1 <= args.max_timeout <= 360:
+        parser.error("--max-timeout must be 1..360")
+    findings, errors, count = scan(args.root, args.allow_write, args.max_timeout)
+    tallies = {level: sum(f.level == level for f in findings) for level in ("error", "warning")}
+    exit_code = 2 if errors else int(bool(tallies["error"] or (args.fail_on == "warning" and tallies["warning"])))
+    if args.format == "json":
+        print(json.dumps({"schema": 1, "files": count, "counts": tallies,
+                          "findings": [asdict(f) for f in findings], "input_errors": errors,
+                          "exit_code": exit_code}, ensure_ascii=True, indent=2))
+    else:
+        for f in findings:
+            print(f"{f.level.upper()} {f.code} {json.dumps(f.file)} {f.location}: {f.advice}")
+        for e in errors:
+            print(f"INPUT {json.dumps(e['file'])}: {e['error']}")
+        print(f"Files: {count}; errors: {tallies['error']}; warnings: {tallies['warning']}; input errors: {len(errors)}.")
+    return exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

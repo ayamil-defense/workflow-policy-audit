@@ -11,6 +11,7 @@ jobs:
     timeout-minutes: 15
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
         os: [ubuntu-latest, windows-latest]
         python: ['3.10', '3.13']
@@ -23,5 +24,5 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -r requirements.txt
       - run: python -m unittest discover -s tests -v
-      - run: python workflow_policy_audit.py . --fail-on warning
+      - run: python workflow_policy_audit.py . --fail-on warning --matrix-max-parallel 4
       - run: python workflow_policy_audit.py examples/clean --fail-on warning

@@ -16,7 +16,7 @@ try:
 except ImportError:
     yaml = None
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 MAX_BYTES = 1024 * 1024
 MAX_FILES = 200
 MAX_ENTRIES = 10_000
@@ -175,7 +175,7 @@ def parse_workflow(source: str):
     return obj
 
 
-def audit_document(doc, name, allowed_write=(), max_timeout=120):
+def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_parallel=None):
     results = []
 
     def add(level, code, location, advice):
@@ -226,12 +226,45 @@ def audit_document(doc, name, allowed_write=(), max_timeout=120):
         else:
             raise InputError("unsupported job timeout")
 
+    def matrix_parallel(job, location):
+        """Review explicit per-matrix parallelism without expanding any matrix."""
+        if matrix_max_parallel is None or "strategy" not in job:
+            return
+        strategy = job["strategy"]
+        if not isinstance(strategy, dict):
+            raise InputError("unsupported strategy setting")
+        if "matrix" not in strategy:
+            return
+        matrix = strategy["matrix"]
+        if not isinstance(matrix, dict) and not expression(matrix):
+            raise InputError("unsupported matrix setting")
+        if "max-parallel" not in strategy:
+            add("warning", "MATRIX001", location, "Declare a reviewed maximum number of simultaneous matrix jobs.")
+            return
+        value = strategy["max-parallel"]
+        if type(value) is int:
+            if value <= 0:
+                raise InputError("matrix max-parallel must be positive")
+            if value > matrix_max_parallel:
+                add("warning", "MATRIX002", location, "Review matrix parallelism: exceeds the selected policy maximum.")
+        elif expression(value):
+            add("warning", "MATRIX003", location, "Dynamic matrix parallelism cannot be evaluated offline.")
+        else:
+            raise InputError("unsupported matrix max-parallel setting")
+
+    def expression(value):
+        if not isinstance(value, str):
+            return False
+        stripped = value.strip()
+        return stripped.startswith("${{") and stripped.endswith("}}") and bool(stripped[3:-2].strip())
+
     if "permissions" in doc:
         permissions(doc["permissions"], "workflow.permissions")
     for position, (job_id, job) in enumerate(doc["jobs"].items(), 1):
         if not JOB_KEY.fullmatch(job_id) or not isinstance(job, dict):
             raise InputError("invalid job key or mapping")
         loc = f"job[{position}]"
+        matrix_parallel(job, loc + ".strategy.max-parallel")
         if "permissions" in job:
             permissions(job["permissions"], loc + ".permissions")
         elif "permissions" not in doc:
@@ -252,7 +285,7 @@ def audit_document(doc, name, allowed_write=(), max_timeout=120):
     return results
 
 
-def scan(root, allowed_write=(), max_timeout=120):
+def scan(root, allowed_write=(), max_timeout=120, matrix_max_parallel=None):
     try:
         files = discover(root)
     except InputError as e:
@@ -267,7 +300,7 @@ def scan(root, allowed_write=(), max_timeout=120):
             if total_bytes > MAX_TOTAL_BYTES:
                 errors.append({"file": relative, "error": "aggregate input limit exceeded"})
                 break
-            batch = audit_document(parse_workflow(source), relative, allowed_write, max_timeout)
+            batch = audit_document(parse_workflow(source), relative, allowed_write, max_timeout, matrix_max_parallel)
             if len(findings) + len(batch) > MAX_FINDINGS:
                 errors.append({"file": relative, "error": "aggregate finding limit exceeded"})
                 break
@@ -284,11 +317,14 @@ def main(argv=None):
     parser.add_argument("--fail-on", choices=("warning", "error"), default="error")
     parser.add_argument("--max-timeout", type=int, default=120, help="maximum desired job minutes (default 120)")
     parser.add_argument("--allow-write", choices=WRITE_KEYS, action="append", default=[], help="allow a reviewed write scope; repeat as needed")
+    parser.add_argument("--matrix-max-parallel", type=int, help="opt in to explicit matrix parallelism review (1..256)")
     parser.add_argument("--version", action="version", version=VERSION)
     args = parser.parse_args(argv)
     if not 1 <= args.max_timeout <= 360:
         parser.error("--max-timeout must be 1..360")
-    findings, errors, count = scan(args.root, args.allow_write, args.max_timeout)
+    if args.matrix_max_parallel is not None and not 1 <= args.matrix_max_parallel <= 256:
+        parser.error("--matrix-max-parallel must be 1..256")
+    findings, errors, count = scan(args.root, args.allow_write, args.max_timeout, args.matrix_max_parallel)
     tallies = {level: sum(f.level == level for f in findings) for level in ("error", "warning")}
     exit_code = 2 if errors else int(bool(tallies["error"] or (args.fail_on == "warning" and tallies["warning"])))
     if args.format == "json":

@@ -2,7 +2,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square)](https://www.python.org/)
 [![Scope](https://img.shields.io/badge/Scope-offline%20defensive-178260?style=flat-square)](#scope)
-[![Version](https://img.shields.io/badge/Version-1.0.0-334155?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-1.1.0-334155?style=flat-square)](CHANGELOG.md)
 
 **A small, transparent, local GitHub Actions configuration reviewer.**
 
@@ -12,13 +12,14 @@
 
 ## Why this project exists
 
-Reviewing changes to an automation pipeline can be repetitive. This command provides a focused, deterministic checklist for explicit token permissions, dependency references and reasonable job time budgets. It is intended for a maintainer reviewing their own source before committing a change, or for a reviewer working from an approved local copy.
+Reviewing changes to an automation pipeline can be repetitive. This command provides a focused, deterministic checklist for explicit token permissions, dependency references, job time budgets and optional matrix parallelism. It is intended for a maintainer reviewing their own source before committing a change, or for a reviewer working from an approved local copy.
 
 | Policy area | What this tool examines | What it does **not** establish |
 |---|---|---|
 | Permissions | Literal workflow/job declarations and inheritance | The true effective permissions of a running token |
 | Dependencies | Literal external action and reusable workflow pins; container digest-shaped references | Identity, provenance, existence, integrity or safety of the dependency |
 | Time budgets | Explicit runner jobs' integer timeouts and unknown dynamic values | Actual runtime or resource consumption |
+| Matrix concurrency (opt-in) | Explicit literal `strategy.max-parallel` per matrix job | Total jobs, actual simultaneous execution, runner availability or billing |
 | Input validation | Bounded UTF-8 YAML and selected structural fields | Full GitHub Actions schema validity |
 
 ## Quick start
@@ -64,7 +65,15 @@ For a release pipeline with an independently reviewed need for a specific write 
 python workflow_policy_audit.py /path/to/local/checkout --allow-write pages --allow-write id-token
 ```
 
-This adjusts only review policy. It never grants permissions, modifies your workflow, or changes repository settings. Always keep exceptions narrowly scoped and recorded in your own review process. `write-all` remains an error.
+For resource-conscious CI, opt in to a maximum per matrix job (1–256):
+
+```sh
+python workflow_policy_audit.py /path/to/local/checkout --matrix-max-parallel 4 --fail-on warning
+```
+
+The policy requests an explicit positive integer no greater than the chosen limit whenever a job declares a matrix. Missing, excessive and dynamic limits are review warnings; invalid selected settings make the report incomplete. With the switch omitted, the previous policy is unchanged. This check does not expand matrix combinations, resolve expressions or estimate costs, and does not limit non-matrix jobs or entire workflows.
+
+These flags adjust only review policy. The audit never grants permissions, modifies your workflow, or changes repository settings. Always keep exceptions narrowly scoped and recorded in your own review process. `write-all` remains an error.
 
 ## Policy rules
 
@@ -80,6 +89,9 @@ This adjusts only review policy. It never grants permissions, modifies your work
 | TIME001 | Warning | No explicit runner job timeout. Select a reasonable bound. |
 | TIME002 | Warning | Job timeout exceeds your `--max-timeout` value. |
 | TIME003 | Warning | Dynamic runner job timeout; not evaluated locally. |
+| MATRIX001 | Warning | Opt-in matrix review: explicit maximum parallel jobs missing. |
+| MATRIX002 | Warning | Opt-in matrix review: literal maximum exceeds the selected policy cap. |
+| MATRIX003 | Warning | Opt-in matrix review: dynamic maximum cannot be evaluated offline. |
 
 An empty `permissions: {}` is a valid explicit declaration. If a job has its own declaration, it is reviewed directly; otherwise the workflow declaration applies for this policy check. The command reports a root declaration once even when jobs override it. A reusable workflow call is checked for a reference pin but not audited recursively, so its timeout is not assumed.
 
@@ -129,11 +141,11 @@ Default threshold is error. Set `--fail-on warning` when any review finding shou
 
 ```sh
 python -m unittest discover -s tests -v
-python workflow_policy_audit.py . --fail-on warning
+python workflow_policy_audit.py . --fail-on warning --matrix-max-parallel 4
 python workflow_policy_audit.py examples/clean --fail-on warning
 ```
 
-The included CI definition runs the tests and strict self-audit on Ubuntu and Windows with Python 3.10 and 3.13. It uses explicit read permissions, bounded timeout and SHA-pinned workflow references; local test results do not stand in for actual remote CI outcomes.
+The included CI definition runs the tests and strict self-audit on Ubuntu and Windows with Python 3.10 and 3.13. It uses explicit read permissions, bounded timeout, explicit matrix parallelism and SHA-pinned workflow references; local test results do not stand in for actual remote CI outcomes.
 
 ## Project map
 
@@ -151,6 +163,7 @@ CHANGELOG.md                 version history
 ## References
 
 - [GitHub Actions workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)
+- [GitHub Actions matrix parallelism](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/run-job-variations#defining-the-maximum-number-of-concurrent-jobs)
 - [GitHub Actions secure use reference](https://docs.github.com/en/actions/reference/security/secure-use)
 
 The policy is intentionally smaller than those references. It is not a compliance certification, official GitHub product, or substitute for manual review.

@@ -150,6 +150,62 @@ class PolicyTests(unittest.TestCase):
         with self.assertRaises(audit.InputError):
             self.check(CLEAN.replace("run: echo test", "{run: test, uses: './a'}"))
 
+    def matrix(self, cap=None, matrix=" {python: ['3.10', '3.13']}"):
+        block = "    strategy:\n      matrix:" + matrix + "\n"
+        if cap is not None:
+            block += "      max-parallel: " + cap + "\n"
+        return CLEAN.replace("    runs-on:", block + "    runs-on:")
+
+    def test_matrix_opt_in_only(self):
+        self.assertEqual(self.check(self.matrix()), [])
+
+    def test_nonmatrix_ignored(self):
+        self.assertEqual(self.check(CLEAN, matrix_max_parallel=4), [])
+
+    def test_matrix_exact_and_below_bound(self):
+        for cap in ("1", "4"):
+            with self.subTest(cap=cap):
+                self.assertEqual(self.check(self.matrix(cap), matrix_max_parallel=4), [])
+
+    def test_matrix_missing(self):
+        finding, = self.check(self.matrix(), matrix_max_parallel=4)
+        self.assertEqual((finding.level, finding.code, finding.location),
+                         ("warning", "MATRIX001", "job[1].strategy.max-parallel"))
+
+    def test_matrix_over_policy(self):
+        finding, = self.check(self.matrix("5"), matrix_max_parallel=4)
+        self.assertEqual(finding.code, "MATRIX002")
+
+    def test_matrix_dynamic_limit_redacted(self):
+        finding, = self.check(self.matrix("${{ vars.sensitive_marker }}"), matrix_max_parallel=4)
+        self.assertEqual(finding.code, "MATRIX003")
+        self.assertNotIn("sensitive_marker", str(finding))
+
+    def test_dynamic_matrix_with_literal_cap(self):
+        self.assertEqual(self.check(self.matrix("2", " ${{ fromJSON(inputs.plan) }}"),
+                                    matrix_max_parallel=4), [])
+
+    def test_matrix_invalid_caps(self):
+        for cap in ("0", "-1", "true", "1.5", "null", "'2'", "'${{'", "'${{ }}'"):
+            with self.subTest(cap=cap), self.assertRaises(audit.InputError):
+                self.check(self.matrix(cap), matrix_max_parallel=4)
+
+    def test_matrix_unsupported_strategy(self):
+        with self.assertRaises(audit.InputError):
+            self.check(CLEAN.replace("    runs-on:", "    strategy: null\n    runs-on:"),
+                       matrix_max_parallel=4)
+
+    def test_matrix_unsupported_value(self):
+        with self.assertRaises(audit.InputError):
+            self.check(self.matrix("2", " []"), matrix_max_parallel=4)
+
+    def test_reusable_matrix_job(self):
+        source = ("on: push\npermissions: {}\njobs:\n  call:\n"
+                  "    strategy:\n      matrix: {n: [1, 2]}\n"
+                  "    uses: sample/action/.github/workflows/check.yml@" + "b" * 40)
+        finding, = self.check(source, matrix_max_parallel=4)
+        self.assertEqual(finding.code, "MATRIX001")
+
     def test_value_redaction(self):
         fs = self.check(CLEAN.replace("run: echo test", "uses: demo/private-marker@v1"))
         self.assertNotIn("private-marker", str(fs))
@@ -205,6 +261,24 @@ class FileAndCliTests(unittest.TestCase):
     def test_max_timeout(self):
         self.write()
         self.assertEqual(self.run_cli("--max-timeout", "10", "--fail-on", "warning")[0], 1)
+
+    def test_matrix_gate_and_default_compatibility(self):
+        self.write(CLEAN.replace("    runs-on:", "    strategy:\n      matrix: {n: [1, 2]}\n    runs-on:"))
+        self.assertEqual(self.run_cli("--fail-on", "warning")[0], 0)
+        self.assertEqual(self.run_cli("--matrix-max-parallel", "2")[0], 0)
+        code, obj = self.run_cli("--matrix-max-parallel", "2", "--fail-on", "warning")
+        self.assertEqual((code, obj["schema"], obj["findings"][0]["code"]), (1, 1, "MATRIX001"))
+
+    def test_matrix_bad_argument_range(self):
+        self.write()
+        for cap in ("0", "-1", "257", "bad"):
+            with self.subTest(cap=cap), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as err:
+                self.run_cli("--matrix-max-parallel", cap)
+            self.assertEqual(err.exception.code, 2)
+
+    def test_matrix_invalid_input_cli(self):
+        self.write(CLEAN.replace("    runs-on:", "    strategy:\n      matrix: {n: [1]}\n      max-parallel: false\n    runs-on:"))
+        self.assertEqual(self.run_cli("--matrix-max-parallel", "2")[0], 2)
 
     def test_bounded_file(self):
         p = self.directory / "huge.yml"

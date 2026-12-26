@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0 — 2026-12-26
+
+- Opt-in `--matrix-max-parallel N` (1–256) reviews explicit per-matrix job parallelism, including reusable workflow callers.
+- Three sanitized warning codes for missing, excessive and dynamic limits; invalid selected settings produce input errors. No matrix expansion, execution or network access.
+- Defaults and JSON schema remain unchanged. CI self-audit now exercises the matrix cap.
+- Synthetic regression tests cover boundaries, dynamic values, malformed settings, redaction and CLI exit behavior.
+
 ## 1.0.0 — 2026-12-24
 
 - Initial offline Python CLI for authorized local workflow policy review.

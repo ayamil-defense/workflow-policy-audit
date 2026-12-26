@@ -11,6 +11,8 @@
 
 Run the default policy first; errors fail, warnings remain visible. For a fully explicit review gate, set `--fail-on warning`. Use `--max-timeout 1..360` to select a sensible upper bound in minutes. The default is 120 minutes.
 
+For matrix-job resource planning, optionally use `--matrix-max-parallel N` (1–256) with `--fail-on warning`. MATRIX001 identifies a missing explicit cap, MATRIX002 an excessive cap, and MATRIX003 a dynamic cap requiring manual review. Choose the cap according to your own runner capacity and workload. Only literal job strategies with a matrix are checked; dynamic matrix expressions are not expanded, and reusable workflow internals are not inspected. Non-matrix jobs and workflow-wide concurrency are outside this rule. Invalid strategy/matrix/cap shapes within this selected check result in incomplete reports, not success. Without this switch, the existing policy behavior is unchanged.
+
 For a specific workflow that genuinely needs write permission, use the narrowest documented permission as `--allow-write NAME`. Repeat the switch as needed. This is a local policy allow-list, not enforcement of actual GitHub settings. Run each independently authorized checkout by itself; exceptions for one project should not become a blanket exception.
 
 ## Review the findings
@@ -46,7 +48,7 @@ Run the commands below from the tool directory:
 
 ```sh
 python -m unittest discover -s tests -v
-python workflow_policy_audit.py . --fail-on warning
+python workflow_policy_audit.py . --fail-on warning --matrix-max-parallel 4
 python workflow_policy_audit.py examples/clean --fail-on warning
 python workflow_policy_audit.py examples/review --fail-on warning
 ```

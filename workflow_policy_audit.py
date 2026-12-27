@@ -16,7 +16,7 @@ try:
 except ImportError:
     yaml = None
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 MAX_BYTES = 1024 * 1024
 MAX_FILES = 200
 MAX_ENTRIES = 10_000
@@ -175,7 +175,7 @@ def parse_workflow(source: str):
     return obj
 
 
-def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_parallel=None):
+def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_parallel=None, review_failure_tolerance=False):
     results = []
 
     def add(level, code, location, advice):
@@ -258,6 +258,20 @@ def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_para
         stripped = value.strip()
         return stripped.startswith("${{") and stripped.endswith("}}") and bool(stripped[3:-2].strip())
 
+    def failure_tolerance(mapping, location):
+        """Inspect only explicit continue-on-error declarations, never step code."""
+        if not review_failure_tolerance or "continue-on-error" not in mapping:
+            return
+        value = mapping["continue-on-error"]
+        if value is False:
+            return
+        if value is True:
+            add("warning", "FAIL001", location, "Review whether this failure-tolerant check should be required.")
+        elif expression(value):
+            add("warning", "FAIL002", location, "Dynamic failure tolerance cannot be evaluated offline.")
+        else:
+            raise InputError("unsupported continue-on-error setting")
+
     if "permissions" in doc:
         permissions(doc["permissions"], "workflow.permissions")
     for position, (job_id, job) in enumerate(doc["jobs"].items(), 1):
@@ -272,20 +286,24 @@ def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_para
         if "uses" in job:
             if "steps" in job or "runs-on" in job:
                 raise InputError("reusable workflow job cannot include steps/runs-on")
+            if review_failure_tolerance and "continue-on-error" in job:
+                raise InputError("continue-on-error on reusable workflow caller is unsupported")
             reference(job["uses"], loc + ".uses", reusable=True)
             continue
         if "runs-on" not in job or not isinstance(job.get("steps"), list) or not job["steps"]:
             raise InputError("runner job needs runs-on and nonempty steps")
         timeout(job.get("timeout-minutes"), loc)
+        failure_tolerance(job, loc + ".continue-on-error")
         for n, step in enumerate(job["steps"], 1):
             if not isinstance(step, dict) or ("uses" in step) == ("run" in step):
                 raise InputError("step must have exactly one uses or run key")
             if "uses" in step:
                 reference(step["uses"], loc + f".step[{n}].uses")
+            failure_tolerance(step, loc + f".step[{n}].continue-on-error")
     return results
 
 
-def scan(root, allowed_write=(), max_timeout=120, matrix_max_parallel=None):
+def scan(root, allowed_write=(), max_timeout=120, matrix_max_parallel=None, review_failure_tolerance=False):
     try:
         files = discover(root)
     except InputError as e:
@@ -300,7 +318,7 @@ def scan(root, allowed_write=(), max_timeout=120, matrix_max_parallel=None):
             if total_bytes > MAX_TOTAL_BYTES:
                 errors.append({"file": relative, "error": "aggregate input limit exceeded"})
                 break
-            batch = audit_document(parse_workflow(source), relative, allowed_write, max_timeout, matrix_max_parallel)
+            batch = audit_document(parse_workflow(source), relative, allowed_write, max_timeout, matrix_max_parallel, review_failure_tolerance)
             if len(findings) + len(batch) > MAX_FINDINGS:
                 errors.append({"file": relative, "error": "aggregate finding limit exceeded"})
                 break
@@ -318,13 +336,14 @@ def main(argv=None):
     parser.add_argument("--max-timeout", type=int, default=120, help="maximum desired job minutes (default 120)")
     parser.add_argument("--allow-write", choices=WRITE_KEYS, action="append", default=[], help="allow a reviewed write scope; repeat as needed")
     parser.add_argument("--matrix-max-parallel", type=int, help="opt in to explicit matrix parallelism review (1..256)")
+    parser.add_argument("--review-failure-tolerance", action="store_true", help="opt in to job/step continue-on-error review")
     parser.add_argument("--version", action="version", version=VERSION)
     args = parser.parse_args(argv)
     if not 1 <= args.max_timeout <= 360:
         parser.error("--max-timeout must be 1..360")
     if args.matrix_max_parallel is not None and not 1 <= args.matrix_max_parallel <= 256:
         parser.error("--matrix-max-parallel must be 1..256")
-    findings, errors, count = scan(args.root, args.allow_write, args.max_timeout, args.matrix_max_parallel)
+    findings, errors, count = scan(args.root, args.allow_write, args.max_timeout, args.matrix_max_parallel, args.review_failure_tolerance)
     tallies = {level: sum(f.level == level for f in findings) for level in ("error", "warning")}
     exit_code = 2 if errors else int(bool(tallies["error"] or (args.fail_on == "warning" and tallies["warning"])))
     if args.format == "json":

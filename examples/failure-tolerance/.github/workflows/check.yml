@@ -1,0 +1,19 @@
+# Synthetic configuration-only fixture; not a production workflow.
+name: Fictional optional checks
+on:
+  workflow_dispatch:
+    inputs:
+      optional:
+        type: boolean
+        default: false
+permissions: {}
+jobs:
+  example:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - run: echo illustrative check A
+        continue-on-error: true
+      - run: echo illustrative check B
+        continue-on-error: ${{ inputs.optional }}

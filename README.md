@@ -2,7 +2,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square)](https://www.python.org/)
 [![Scope](https://img.shields.io/badge/Scope-offline%20defensive-178260?style=flat-square)](#scope)
-[![Version](https://img.shields.io/badge/Version-1.1.0-334155?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-1.2.0-334155?style=flat-square)](CHANGELOG.md)
 
 **A small, transparent, local GitHub Actions configuration reviewer.**
 
@@ -12,7 +12,7 @@
 
 ## Why this project exists
 
-Reviewing changes to an automation pipeline can be repetitive. This command provides a focused, deterministic checklist for explicit token permissions, dependency references, job time budgets and optional matrix parallelism. It is intended for a maintainer reviewing their own source before committing a change, or for a reviewer working from an approved local copy.
+Reviewing changes to an automation pipeline can be repetitive. This command provides a focused, deterministic checklist for explicit token permissions, dependency references, job time budgets, optional matrix parallelism and failure-tolerance declarations. It is intended for a maintainer reviewing their own source before committing a change, or for a reviewer working from an approved local copy.
 
 | Policy area | What this tool examines | What it does **not** establish |
 |---|---|---|
@@ -20,6 +20,7 @@ Reviewing changes to an automation pipeline can be repetitive. This command prov
 | Dependencies | Literal external action and reusable workflow pins; container digest-shaped references | Identity, provenance, existence, integrity or safety of the dependency |
 | Time budgets | Explicit runner jobs' integer timeouts and unknown dynamic values | Actual runtime or resource consumption |
 | Matrix concurrency (opt-in) | Explicit literal `strategy.max-parallel` per matrix job | Total jobs, actual simultaneous execution, runner availability or billing |
+| Failure tolerance (opt-in) | Explicit job and step `continue-on-error` declarations | Actual job result, required-check status or branch protection |
 | Input validation | Bounded UTF-8 YAML and selected structural fields | Full GitHub Actions schema validity |
 
 ## Quick start
@@ -35,7 +36,7 @@ python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements.txt
 python workflow_policy_audit.py --version
-python workflow_policy_audit.py examples/clean --fail-on warning
+python workflow_policy_audit.py examples/clean --fail-on warning --review-failure-tolerance
 ```
 
 ### Windows PowerShell
@@ -73,6 +74,14 @@ python workflow_policy_audit.py /path/to/local/checkout --matrix-max-parallel 4 
 
 The policy requests an explicit positive integer no greater than the chosen limit whenever a job declares a matrix. Missing, excessive and dynamic limits are review warnings; invalid selected settings make the report incomplete. With the switch omitted, the previous policy is unchanged. This check does not expand matrix combinations, resolve expressions or estimate costs, and does not limit non-matrix jobs or entire workflows.
 
+For review of required CI checks, opt in to failure-tolerance declaration review:
+
+```sh
+python workflow_policy_audit.py /path/to/local/checkout --review-failure-tolerance --fail-on warning
+```
+
+Explicit `continue-on-error: true` and expression-shaped dynamic values receive review warnings at runner-job or step locations. Explicit false and omitted declarations do not produce these warnings. Unsupported values result in an input error; a reusable-workflow caller declaration is unsupported in this mode, and called workflow contents are never followed. This option does not inspect shell commands, evaluate expressions, resolve required checks or infer actual workflow outcomes. Tolerating an optional experiment may be intentional; review each finding against the intended CI contract. The previous default behavior is unchanged.
+
 These flags adjust only review policy. The audit never grants permissions, modifies your workflow, or changes repository settings. Always keep exceptions narrowly scoped and recorded in your own review process. `write-all` remains an error.
 
 ## Policy rules
@@ -92,6 +101,8 @@ These flags adjust only review policy. The audit never grants permissions, modif
 | MATRIX001 | Warning | Opt-in matrix review: explicit maximum parallel jobs missing. |
 | MATRIX002 | Warning | Opt-in matrix review: literal maximum exceeds the selected policy cap. |
 | MATRIX003 | Warning | Opt-in matrix review: dynamic maximum cannot be evaluated offline. |
+| FAIL001 | Warning | Opt-in failure-tolerance review: an explicit literal declaration allows a job or step to fail without necessarily failing its enclosing result. Review whether that check should be required. |
+| FAIL002 | Warning | Opt-in failure-tolerance review: a dynamic declaration requires manual review. |
 
 An empty `permissions: {}` is a valid explicit declaration. If a job has its own declaration, it is reviewed directly; otherwise the workflow declaration applies for this policy check. The command reports a root declaration once even when jobs override it. A reusable workflow call is checked for a reference pin but not audited recursively, so its timeout is not assumed.
 
@@ -114,6 +125,21 @@ WARNING PERM002 ".github/workflows/check.yml" workflow.permissions: Review wheth
 WARNING TIME002 ".github/workflows/check.yml" job[1]: Review timeout: exceeds the selected policy maximum.
 Files: 1; errors: 0; warnings: 2; input errors: 0.
 ```
+
+An opt-in example with three intentionally optional synthetic declarations:
+
+```sh
+python workflow_policy_audit.py examples/failure-tolerance --review-failure-tolerance --fail-on warning
+```
+
+```text
+WARNING FAIL001 ".github/workflows/check.yml" job[1].continue-on-error: Review whether this failure-tolerant check should be required.
+WARNING FAIL001 ".github/workflows/check.yml" job[1].step[1].continue-on-error: Review whether this failure-tolerant check should be required.
+WARNING FAIL002 ".github/workflows/check.yml" job[1].step[2].continue-on-error: Dynamic failure tolerance cannot be evaluated offline.
+Files: 1; errors: 0; warnings: 3; input errors: 0.
+```
+
+The final example returns exit 1 under the selected warning threshold; without the opt-in switch it returns exit 0.
 
 Each job and step location is a 1-based position in source order. Values, shell commands, action repository names and absolute paths are not included in report contents. Workflow filenames appear as repository-relative strings; review report privacy before sharing.
 
@@ -141,11 +167,11 @@ Default threshold is error. Set `--fail-on warning` when any review finding shou
 
 ```sh
 python -m unittest discover -s tests -v
-python workflow_policy_audit.py . --fail-on warning --matrix-max-parallel 4
-python workflow_policy_audit.py examples/clean --fail-on warning
+python workflow_policy_audit.py . --fail-on warning --matrix-max-parallel 4 --review-failure-tolerance
+python workflow_policy_audit.py examples/clean --fail-on warning --review-failure-tolerance
 ```
 
-The included CI definition runs the tests and strict self-audit on Ubuntu and Windows with Python 3.10 and 3.13. It uses explicit read permissions, bounded timeout, explicit matrix parallelism and SHA-pinned workflow references; local test results do not stand in for actual remote CI outcomes.
+The included CI definition runs the tests and both selected opt-in policies as part of its strict self-audit on Ubuntu and Windows with Python 3.10 and 3.13. It uses explicit read permissions, bounded timeout, explicit matrix parallelism and SHA-pinned workflow references; local test results do not stand in for actual remote CI outcomes.
 
 ## Project map
 
@@ -154,6 +180,7 @@ workflow_policy_audit.py     bounded parser, rules and CLI
 requirements.txt             pinned runtime dependency
 examples/clean/              synthetic strict-pass fixture
 examples/review/             synthetic review fixture
+examples/failure-tolerance/  synthetic optional-check policy fixture
 tests/test_audit.py           parser, policy and CLI regression tests
 docs/OPERATING_GUIDE.md       detailed usage and interpretation
 .github/workflows/tests.yml  multi-platform CI definition
@@ -163,6 +190,7 @@ CHANGELOG.md                 version history
 ## References
 
 - [GitHub Actions workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)
+- [GitHub Actions job failure tolerance](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idcontinue-on-error)
 - [GitHub Actions matrix parallelism](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/run-job-variations#defining-the-maximum-number-of-concurrent-jobs)
 - [GitHub Actions secure use reference](https://docs.github.com/en/actions/reference/security/secure-use)
 

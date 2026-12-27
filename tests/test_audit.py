@@ -206,6 +206,70 @@ class PolicyTests(unittest.TestCase):
         finding, = self.check(source, matrix_max_parallel=4)
         self.assertEqual(finding.code, "MATRIX001")
 
+    def failure_job(self, value):
+        return CLEAN.replace("    runs-on:", "    continue-on-error: " + value + "\n    runs-on:")
+
+    def failure_step(self, value):
+        return CLEAN.replace("      - run: echo test", "      - run: echo test\n        continue-on-error: " + value)
+
+    def test_failure_tolerance_opt_in_only(self):
+        self.assertEqual(self.check(self.failure_job("true")), [])
+        self.assertEqual(self.check(self.failure_step("true")), [])
+        self.assertEqual(self.check(self.failure_job("null")), [])
+
+    def test_failure_tolerance_omitted_and_false(self):
+        for source in (CLEAN, self.failure_job("false"), self.failure_step("false")):
+            with self.subTest(source=source):
+                self.assertEqual(self.check(source, review_failure_tolerance=True), [])
+
+    def test_failure_tolerance_job_literal(self):
+        finding, = self.check(self.failure_job("true"), review_failure_tolerance=True)
+        self.assertEqual((finding.level, finding.code, finding.location),
+                         ("warning", "FAIL001", "job[1].continue-on-error"))
+
+    def test_failure_tolerance_step_literal(self):
+        finding, = self.check(self.failure_step("true"), review_failure_tolerance=True)
+        self.assertEqual((finding.level, finding.code, finding.location),
+                         ("warning", "FAIL001", "job[1].step[1].continue-on-error"))
+
+    def test_failure_tolerance_dynamic_job_and_step(self):
+        for source in (self.failure_job("${{ vars.synthetic_marker }}"),
+                       self.failure_step("${{ vars.synthetic_marker }}")):
+            with self.subTest(source=source):
+                finding, = self.check(source, review_failure_tolerance=True)
+                self.assertEqual(finding.code, "FAIL002")
+                self.assertNotIn("synthetic_marker", str(finding))
+
+    def test_failure_tolerance_action_step(self):
+        source = self.failure_step("true").replace("run: echo test", "uses: example/action@" + "a" * 40)
+        finding, = self.check(source, review_failure_tolerance=True)
+        self.assertEqual(finding.location, "job[1].step[1].continue-on-error")
+
+    def test_failure_tolerance_invalid_types(self):
+        for value in ("null", "0", "1", "1.5", "'true'", "'false'", "[]", "{}", "'${{ }}'", "'${{'", "'true-ish'"):
+            for source in (self.failure_job(value), self.failure_step(value)):
+                with self.subTest(source=source), self.assertRaises(audit.InputError):
+                    self.check(source, review_failure_tolerance=True)
+
+    def test_failure_tolerance_scope_and_order(self):
+        source = CLEAN.replace("    runs-on:", "    continue-on-error: true\n    runs-on:").replace(
+            "      - run: echo test", "      - run: echo test\n        continue-on-error: false\n"
+            "      - run: echo example\n        continue-on-error: ${{ inputs.optional }}")
+        findings = self.check(source, review_failure_tolerance=True)
+        self.assertEqual([(f.code, f.location) for f in findings], [
+            ("FAIL001", "job[1].continue-on-error"), ("FAIL002", "job[1].step[2].continue-on-error")])
+
+    def test_failure_tolerance_ignores_other_settings(self):
+        source = CLEAN.replace("    runs-on:", "    strategy: {fail-fast: false}\n    runs-on:").replace(
+            "run: echo test", "run: echo continue-on-error")
+        self.assertEqual(self.check(source, review_failure_tolerance=True), [])
+
+    def test_failure_tolerance_reusable_boundary(self):
+        source = "on: push\npermissions: {}\njobs:\n  call:\n    uses: example/action/.github/workflows/example.yml@" + "a" * 40
+        self.assertEqual(self.check(source, review_failure_tolerance=True), [])
+        with self.assertRaises(audit.InputError):
+            self.check(source + "\n    continue-on-error: true\n", review_failure_tolerance=True)
+
     def test_value_redaction(self):
         fs = self.check(CLEAN.replace("run: echo test", "uses: demo/private-marker@v1"))
         self.assertNotIn("private-marker", str(fs))
@@ -279,6 +343,33 @@ class FileAndCliTests(unittest.TestCase):
     def test_matrix_invalid_input_cli(self):
         self.write(CLEAN.replace("    runs-on:", "    strategy:\n      matrix: {n: [1]}\n      max-parallel: false\n    runs-on:"))
         self.assertEqual(self.run_cli("--matrix-max-parallel", "2")[0], 2)
+
+    def test_bundled_failure_tolerance_fixture(self):
+        fixture = Path(__file__).resolve().parents[1] / "examples" / "failure-tolerance"
+        findings, errors, count = audit.scan(fixture, review_failure_tolerance=True)
+        self.assertEqual((count, errors, [f.code for f in findings]), (1, [], ["FAIL001", "FAIL001", "FAIL002"]))
+        findings, errors, count = audit.scan(fixture)
+        self.assertEqual((count, errors, findings), (1, [], []))
+
+    def test_failure_tolerance_cli_compatibility_and_gate(self):
+        self.write(CLEAN.replace("    runs-on:", "    continue-on-error: true\n    runs-on:"))
+        self.assertEqual(self.run_cli("--fail-on", "warning")[0], 0)
+        code, obj = self.run_cli("--review-failure-tolerance")
+        self.assertEqual((code, obj["schema"], obj["counts"]["warning"]), (0, 1, 1))
+        code, obj = self.run_cli("--review-failure-tolerance", "--fail-on", "warning")
+        self.assertEqual((code, obj["exit_code"], obj["findings"][0]["code"]), (1, 1, "FAIL001"))
+
+    def test_failure_tolerance_cli_invalid_input(self):
+        self.write(CLEAN.replace("    runs-on:", "    continue-on-error: 1\n    runs-on:"))
+        code, obj = self.run_cli("--review-failure-tolerance")
+        self.assertEqual((code, obj["exit_code"], len(obj["input_errors"])), (2, 2, 1))
+
+    def test_failure_tolerance_cli_with_matrix_policy(self):
+        self.write(CLEAN.replace("    runs-on:", "    strategy:\n      matrix: {n: [1, 2]}\n"
+                                 "    continue-on-error: true\n    runs-on:"))
+        code, obj = self.run_cli("--review-failure-tolerance", "--matrix-max-parallel", "2", "--fail-on", "warning")
+        self.assertEqual(code, 1)
+        self.assertEqual([f["code"] for f in obj["findings"]], ["MATRIX001", "FAIL001"])
 
     def test_bounded_file(self):
         p = self.directory / "huge.yml"

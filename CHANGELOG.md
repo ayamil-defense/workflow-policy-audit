@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0 — 2026-12-27
+
+- Opt-in `--review-failure-tolerance` reviews explicit `continue-on-error` declarations on runner jobs and steps, with sanitized FAIL001 and FAIL002 warning codes.
+- Omitted/false values remain clean; invalid selected declarations and unsupported reusable caller declarations return incomplete input reports.
+- No expression evaluation, command inspection, dependency traversal or network access. Default policy and JSON schema remain unchanged.
+- Added a synthetic failure-tolerance fixture, regression coverage, documented example output and CI self-review of the new policy.
+
 ## 1.1.0 — 2026-12-26
 
 - Opt-in `--matrix-max-parallel N` (1–256) reviews explicit per-matrix job parallelism, including reusable workflow callers.

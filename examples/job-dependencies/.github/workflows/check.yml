@@ -1,0 +1,17 @@
+# Harmless synthetic configuration-only fixture; not a production workflow.
+name: Fictional dependency review
+on: push
+permissions: {}
+jobs:
+  example_a:
+    needs: [example_b, example_b, absent_example]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo example check A
+  example_b:
+    needs: example_a
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo example check B

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0 — 2026-12-28
+
+- Add opt-in `--review-job-dependencies` for same-file literal `needs` declarations, including reusable workflow callers.
+- DEP001 reports unresolved exact references; DEP002 reports duplicate entries; DEP003 reports dependency cycles. Reports do not expose actual identifiers or cycle paths.
+- Iterative bounded graph review (2,000 jobs and 10,000 literal entries per workflow); malformed declarations are input errors. No condition evaluation, matrix expansion, remote traversal or execution.
+- Preserve previous defaults and JSON schema; add synthetic graph fixture, regression coverage and CI self-audit of the new rule.
+
 ## 1.2.0 — 2026-12-27
 
 - Opt-in `--review-failure-tolerance` reviews explicit `continue-on-error` declarations on runner jobs and steps, with sanitized FAIL001 and FAIL002 warning codes.

@@ -2,7 +2,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square)](https://www.python.org/)
 [![Scope](https://img.shields.io/badge/Scope-offline%20defensive-178260?style=flat-square)](#scope)
-[![Version](https://img.shields.io/badge/Version-1.2.0-334155?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-1.3.0-334155?style=flat-square)](CHANGELOG.md)
 
 **A small, transparent, local GitHub Actions configuration reviewer.**
 
@@ -12,7 +12,7 @@
 
 ## Why this project exists
 
-Reviewing changes to an automation pipeline can be repetitive. This command provides a focused, deterministic checklist for explicit token permissions, dependency references, job time budgets, optional matrix parallelism and failure-tolerance declarations. It is intended for a maintainer reviewing their own source before committing a change, or for a reviewer working from an approved local copy.
+Reviewing changes to an automation pipeline can be repetitive. This command provides a focused, deterministic checklist for explicit token permissions, dependency references, job time budgets, optional matrix parallelism, failure-tolerance declarations and literal job dependency consistency. It is intended for a maintainer reviewing their own source before committing a change, or for a reviewer working from an approved local copy.
 
 | Policy area | What this tool examines | What it does **not** establish |
 |---|---|---|
@@ -21,6 +21,7 @@ Reviewing changes to an automation pipeline can be repetitive. This command prov
 | Time budgets | Explicit runner jobs' integer timeouts and unknown dynamic values | Actual runtime or resource consumption |
 | Matrix concurrency (opt-in) | Explicit literal `strategy.max-parallel` per matrix job | Total jobs, actual simultaneous execution, runner availability or billing |
 | Failure tolerance (opt-in) | Explicit job and step `continue-on-error` declarations | Actual job result, required-check status or branch protection |
+| Job dependency consistency (opt-in) | Literal `needs` references within a single workflow; duplicate, unresolved and cyclic dependencies | Runtime ordering, actual job outcomes, conditional branches or expanded matrices |
 | Input validation | Bounded UTF-8 YAML and selected structural fields | Full GitHub Actions schema validity |
 
 ## Quick start
@@ -36,7 +37,7 @@ python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements.txt
 python workflow_policy_audit.py --version
-python workflow_policy_audit.py examples/clean --fail-on warning --review-failure-tolerance
+python workflow_policy_audit.py examples/clean --fail-on warning --review-failure-tolerance --review-job-dependencies
 ```
 
 ### Windows PowerShell
@@ -82,6 +83,14 @@ python workflow_policy_audit.py /path/to/local/checkout --review-failure-toleran
 
 Explicit `continue-on-error: true` and expression-shaped dynamic values receive review warnings at runner-job or step locations. Explicit false and omitted declarations do not produce these warnings. Unsupported values result in an input error; a reusable-workflow caller declaration is unsupported in this mode, and called workflow contents are never followed. This option does not inspect shell commands, evaluate expressions, resolve required checks or infer actual workflow outcomes. Tolerating an optional experiment may be intentional; review each finding against the intended CI contract. The previous default behavior is unchanged.
 
+For review of CI job orchestration, opt in to literal dependency graph consistency:
+
+```sh
+python workflow_policy_audit.py /path/to/local/checkout --review-job-dependencies --fail-on warning
+```
+
+The rule accepts an omitted `needs` declaration, a literal job identifier, or a list of literal identifiers (including an empty list). It checks exact identifier matches within the same workflow, warns about repeated entries, and uses bounded iterative graph traversal to report cycles among declared jobs. Missing identifiers and cycles are errors under this opt-in policy; unsupported declaration shapes, including null or expression-shaped values, produce an incomplete input report. Reusable workflow caller dependencies are checked at the caller's level, not recursively. Matrix combinations, conditional `if` expressions, actual execution order, required check configuration and inter-workflow dependencies are not evaluated. Maximum per workflow: 2,000 declared jobs and 10,000 literal dependency entries, including duplicates. Omitting this switch preserves the prior default policy.
+
 These flags adjust only review policy. The audit never grants permissions, modifies your workflow, or changes repository settings. Always keep exceptions narrowly scoped and recorded in your own review process. `write-all` remains an error.
 
 ## Policy rules
@@ -103,6 +112,9 @@ These flags adjust only review policy. The audit never grants permissions, modif
 | MATRIX003 | Warning | Opt-in matrix review: dynamic maximum cannot be evaluated offline. |
 | FAIL001 | Warning | Opt-in failure-tolerance review: an explicit literal declaration allows a job or step to fail without necessarily failing its enclosing result. Review whether that check should be required. |
 | FAIL002 | Warning | Opt-in failure-tolerance review: a dynamic declaration requires manual review. |
+| DEP001 | Error | Opt-in job dependency review: a literal dependency does not exactly match a declared job identifier in this workflow. |
+| DEP002 | Warning | Opt-in job dependency review: repeated literal dependency entries. |
+| DEP003 | Error | Opt-in job dependency review: a cycle exists among declared jobs. |
 
 An empty `permissions: {}` is a valid explicit declaration. If a job has its own declaration, it is reviewed directly; otherwise the workflow declaration applies for this policy check. The command reports a root declaration once even when jobs override it. A reusable workflow call is checked for a reference pin but not audited recursively, so its timeout is not assumed.
 
@@ -141,6 +153,21 @@ Files: 1; errors: 0; warnings: 3; input errors: 0.
 
 The final example returns exit 1 under the selected warning threshold; without the opt-in switch it returns exit 0.
 
+An opt-in graph review fixture contains an unresolved identifier, repeated entry and a cycle:
+
+```sh
+python workflow_policy_audit.py examples/job-dependencies --review-job-dependencies --fail-on warning
+```
+
+```text
+WARNING DEP002 ".github/workflows/check.yml" job[1].needs: Review repeated literal job dependencies.
+ERROR DEP001 ".github/workflows/check.yml" job[1].needs: A literal dependency does not exactly match a declared job identifier.
+ERROR DEP003 ".github/workflows/check.yml" workflow.jobs: Review a cycle in the literal job dependency graph.
+Files: 1; errors: 2; warnings: 1; input errors: 0.
+```
+
+This returns exit 1 with the opt-in switch, including at the default error threshold; it returns exit 0 without the switch. Findings identify source positions, not the actual dependency names or cycle path. One cycle finding is issued per workflow with a known directed cycle; referenced but undeclared jobs are reported separately and omitted from cycle analysis.
+
 Each job and step location is a 1-based position in source order. Values, shell commands, action repository names and absolute paths are not included in report contents. Workflow filenames appear as repository-relative strings; review report privacy before sharing.
 
 ## Exit codes
@@ -158,7 +185,7 @@ Default threshold is error. Set `--fail-on warning` when any review finding shou
 - Local, read-only, owner-authorized files; no network requests or subprocess execution.
 - No runtime policy verification, credential discovery, code inspection, or action execution.
 - Standard YAML subset; aliases, anchors, explicit tags, duplicate map keys, complex/non-string keys and multiple documents are rejected. A successful report does not validate every GitHub-supported field.
-- Bounded input: 1 MiB per workflow, 200 workflow files, 10,000 directory entries, 16 MiB aggregate UTF-8 text, 50,000 YAML parser events and 40 nested collections per workflow, 10,000 total findings. An exceeded limit is a failing input error, not a partial success.
+- Bounded input: 1 MiB per workflow, 200 workflow files, 10,000 directory entries, 16 MiB aggregate UTF-8 text, 50,000 YAML parser events and 40 nested collections per workflow, 10,000 total findings. Opt-in dependency review additionally limits 2,000 jobs and 10,000 declared dependency entries per workflow. An exceeded limit is a failing input error, not a partial success.
 - Ordinary files and directories only; symbolic links/reparse points are rejected, and file identity and size are checked when reading. Use a stable local checkout: no snapshot isolation against concurrent directory changes.
 - No nested workflow directories or implicit repository traversal. No automatic fixes, no action metadata fetching, no declaration of vulnerability or proof of security.
 - Dynamic expressions and transitive dependencies need a separate authorized human review.
@@ -167,11 +194,11 @@ Default threshold is error. Set `--fail-on warning` when any review finding shou
 
 ```sh
 python -m unittest discover -s tests -v
-python workflow_policy_audit.py . --fail-on warning --matrix-max-parallel 4 --review-failure-tolerance
-python workflow_policy_audit.py examples/clean --fail-on warning --review-failure-tolerance
+python workflow_policy_audit.py . --fail-on warning --matrix-max-parallel 4 --review-failure-tolerance --review-job-dependencies
+python workflow_policy_audit.py examples/clean --fail-on warning --review-failure-tolerance --review-job-dependencies
 ```
 
-The included CI definition runs the tests and both selected opt-in policies as part of its strict self-audit on Ubuntu and Windows with Python 3.10 and 3.13. It uses explicit read permissions, bounded timeout, explicit matrix parallelism and SHA-pinned workflow references; local test results do not stand in for actual remote CI outcomes.
+The included CI definition runs the tests and all three selected opt-in policies as part of its strict self-audit on Ubuntu and Windows with Python 3.10 and 3.13. It uses explicit read permissions, bounded timeout, explicit matrix parallelism and SHA-pinned workflow references; local test results do not stand in for actual remote CI outcomes.
 
 ## Project map
 
@@ -181,6 +208,7 @@ requirements.txt             pinned runtime dependency
 examples/clean/              synthetic strict-pass fixture
 examples/review/             synthetic review fixture
 examples/failure-tolerance/  synthetic optional-check policy fixture
+examples/job-dependencies/   synthetic dependency review fixture
 tests/test_audit.py           parser, policy and CLI regression tests
 docs/OPERATING_GUIDE.md       detailed usage and interpretation
 .github/workflows/tests.yml  multi-platform CI definition
@@ -190,6 +218,7 @@ CHANGELOG.md                 version history
 ## References
 
 - [GitHub Actions workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)
+- [GitHub Actions job dependencies](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idneeds)
 - [GitHub Actions job failure tolerance](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idcontinue-on-error)
 - [GitHub Actions matrix parallelism](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/run-job-variations#defining-the-maximum-number-of-concurrent-jobs)
 - [GitHub Actions secure use reference](https://docs.github.com/en/actions/reference/security/secure-use)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+from collections import deque
 from dataclasses import asdict, dataclass
 import json
 import os
@@ -16,7 +17,7 @@ try:
 except ImportError:
     yaml = None
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 MAX_BYTES = 1024 * 1024
 MAX_FILES = 200
 MAX_ENTRIES = 10_000
@@ -24,6 +25,8 @@ MAX_EVENTS = 50_000
 MAX_DEPTH = 40
 MAX_TOTAL_BYTES = 16 * 1024 * 1024
 MAX_FINDINGS = 10_000
+MAX_DEP_JOBS = 2_000
+MAX_DEP_EDGES = 10_000
 SHA = re.compile(r"[0-9a-fA-F]{40}\Z")
 DIGEST = re.compile(r"docker://[^@\s]+@sha256:[0-9a-fA-F]{64}\Z")
 ACTION_NAME = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[^@\s]+)?\Z")
@@ -175,7 +178,7 @@ def parse_workflow(source: str):
     return obj
 
 
-def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_parallel=None, review_failure_tolerance=False):
+def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_parallel=None, review_failure_tolerance=False, review_job_dependencies=False):
     results = []
 
     def add(level, code, location, advice):
@@ -272,6 +275,54 @@ def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_para
         else:
             raise InputError("unsupported continue-on-error setting")
 
+    def job_dependencies(jobs):
+        """Bounded literal needs graph; never interpret conditions or run workflows."""
+        if not review_job_dependencies:
+            return
+        if len(jobs) > MAX_DEP_JOBS:
+            raise InputError("dependency job limit exceeded")
+        known = set(jobs)
+        counts = dict.fromkeys(jobs, 0)
+        dependants = {job_id: [] for job_id in jobs}
+        edges = 0
+        for position, (job_id, job) in enumerate(jobs.items(), 1):
+            if "needs" not in job:
+                continue
+            raw = job["needs"]
+            if isinstance(raw, str):
+                raw = [raw]
+            if not isinstance(raw, list) or any(not isinstance(ref, str) or not JOB_KEY.fullmatch(ref) for ref in raw):
+                raise InputError("unsupported literal job needs setting")
+            edges += len(raw)
+            if edges > MAX_DEP_EDGES:
+                raise InputError("dependency edge limit exceeded")
+            refs = set(raw)
+            loc = f"job[{position}].needs"
+            if len(refs) != len(raw):
+                add("warning", "DEP002", loc, "Review repeated literal job dependencies.")
+            if refs.difference(known):
+                add("error", "DEP001", loc, "A literal dependency does not exactly match a declared job identifier.")
+            # Deduplicate and ignore missing references only for cycle analysis;
+            # DEP001 records the missing references without revealing names.
+            for ref in raw:
+                if ref not in refs:
+                    continue
+                refs.remove(ref)
+                if ref in jobs:
+                    counts[job_id] += 1
+                    dependants[ref].append(job_id)
+        ready = deque(job_id for job_id, count in counts.items() if count == 0)
+        processed = 0
+        while ready:
+            job_id = ready.popleft()
+            processed += 1
+            for dependent in dependants[job_id]:
+                counts[dependent] -= 1
+                if counts[dependent] == 0:
+                    ready.append(dependent)
+        if processed != len(jobs):
+            add("error", "DEP003", "workflow.jobs", "Review a cycle in the literal job dependency graph.")
+
     if "permissions" in doc:
         permissions(doc["permissions"], "workflow.permissions")
     for position, (job_id, job) in enumerate(doc["jobs"].items(), 1):
@@ -300,10 +351,11 @@ def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_para
             if "uses" in step:
                 reference(step["uses"], loc + f".step[{n}].uses")
             failure_tolerance(step, loc + f".step[{n}].continue-on-error")
+    job_dependencies(doc["jobs"])
     return results
 
 
-def scan(root, allowed_write=(), max_timeout=120, matrix_max_parallel=None, review_failure_tolerance=False):
+def scan(root, allowed_write=(), max_timeout=120, matrix_max_parallel=None, review_failure_tolerance=False, review_job_dependencies=False):
     try:
         files = discover(root)
     except InputError as e:
@@ -318,7 +370,7 @@ def scan(root, allowed_write=(), max_timeout=120, matrix_max_parallel=None, revi
             if total_bytes > MAX_TOTAL_BYTES:
                 errors.append({"file": relative, "error": "aggregate input limit exceeded"})
                 break
-            batch = audit_document(parse_workflow(source), relative, allowed_write, max_timeout, matrix_max_parallel, review_failure_tolerance)
+            batch = audit_document(parse_workflow(source), relative, allowed_write, max_timeout, matrix_max_parallel, review_failure_tolerance, review_job_dependencies)
             if len(findings) + len(batch) > MAX_FINDINGS:
                 errors.append({"file": relative, "error": "aggregate finding limit exceeded"})
                 break
@@ -337,13 +389,14 @@ def main(argv=None):
     parser.add_argument("--allow-write", choices=WRITE_KEYS, action="append", default=[], help="allow a reviewed write scope; repeat as needed")
     parser.add_argument("--matrix-max-parallel", type=int, help="opt in to explicit matrix parallelism review (1..256)")
     parser.add_argument("--review-failure-tolerance", action="store_true", help="opt in to job/step continue-on-error review")
+    parser.add_argument("--review-job-dependencies", action="store_true", help="opt in to literal needs graph review")
     parser.add_argument("--version", action="version", version=VERSION)
     args = parser.parse_args(argv)
     if not 1 <= args.max_timeout <= 360:
         parser.error("--max-timeout must be 1..360")
     if args.matrix_max_parallel is not None and not 1 <= args.matrix_max_parallel <= 256:
         parser.error("--matrix-max-parallel must be 1..256")
-    findings, errors, count = scan(args.root, args.allow_write, args.max_timeout, args.matrix_max_parallel, args.review_failure_tolerance)
+    findings, errors, count = scan(args.root, args.allow_write, args.max_timeout, args.matrix_max_parallel, args.review_failure_tolerance, args.review_job_dependencies)
     tallies = {level: sum(f.level == level for f in findings) for level in ("error", "warning")}
     exit_code = 2 if errors else int(bool(tallies["error"] or (args.fail_on == "warning" and tallies["warning"])))
     if args.format == "json":

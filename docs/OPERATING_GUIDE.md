@@ -15,6 +15,8 @@ For matrix-job resource planning, optionally use `--matrix-max-parallel N` (1–
 
 Select `--review-failure-tolerance` to review literal or expression-shaped `continue-on-error` declarations on runner jobs and steps. FAIL001 flags explicit true; FAIL002 flags a dynamic value. False or omitted declarations produce no finding. An invalid selected value or a declaration on a reusable caller causes an incomplete input report. Use the warning threshold to gate a reviewed policy. These checks inspect declaration shapes only; they cannot tell whether a job or step is a required check, read a called workflow, examine commands, interpret actual test outcomes or change GitHub configuration.
 
+Select `--review-job-dependencies` to compare literal `needs` declarations with local job identifiers in a single workflow. DEP001 indicates an unresolved exact match; DEP002 indicates a repeated reference; DEP003 indicates a cycle among declared jobs. Review DEP003 in the workflow editor: it is a graph-level finding, not a path listing. Missing declarations and empty lists are accepted. Malformed selected declarations cause an incomplete report. The graph traversal is iterative with a 2,000-job and 10,000-entry bound per workflow; duplicates count toward the entry bound. Reusable caller dependencies are included, but called workflows, job conditionals and matrix expansion are not interpreted. This does not establish actual runtime ordering or check success. With this switch omitted, earlier policy behavior is unchanged.
+
 For a specific workflow that genuinely needs write permission, use the narrowest documented permission as `--allow-write NAME`. Repeat the switch as needed. This is a local policy allow-list, not enforcement of actual GitHub settings. Run each independently authorized checkout by itself; exceptions for one project should not become a blanket exception.
 
 ## Review the findings
@@ -50,10 +52,11 @@ Run the commands below from the tool directory:
 
 ```sh
 python -m unittest discover -s tests -v
-python workflow_policy_audit.py . --fail-on warning --matrix-max-parallel 4 --review-failure-tolerance
-python workflow_policy_audit.py examples/clean --fail-on warning --review-failure-tolerance
+python workflow_policy_audit.py . --fail-on warning --matrix-max-parallel 4 --review-failure-tolerance --review-job-dependencies
+python workflow_policy_audit.py examples/clean --fail-on warning --review-failure-tolerance --review-job-dependencies
 python workflow_policy_audit.py examples/review --fail-on warning
 python workflow_policy_audit.py examples/failure-tolerance --review-failure-tolerance --fail-on warning
+python workflow_policy_audit.py examples/job-dependencies --review-job-dependencies --fail-on warning
 ```
 
-The last two commands intentionally return 1. Review the bounds and limitations in the main README before adapting this tool. Keep a fixed policy version, run synthetic fixtures for new rules, and document why every new finding exists. Never add real secrets, raw client workflow content, externally targeted checks or offensive automation to the fixtures.
+The last three commands intentionally return 1. Review the bounds and limitations in the main README before adapting this tool. Keep a fixed policy version, run synthetic fixtures for new rules, and document why every new finding exists. Never add real secrets, raw client workflow content, externally targeted checks or offensive automation to the fixtures.

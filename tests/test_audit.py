@@ -270,6 +270,101 @@ class PolicyTests(unittest.TestCase):
         with self.assertRaises(audit.InputError):
             self.check(source + "\n    continue-on-error: true\n", review_failure_tolerance=True)
 
+    def graph(self, dependencies):
+        """Synthetic graph with harmless step bodies, independent of real projects."""
+        jobs = {}
+        for job_id, dependencies_value in dependencies.items():
+            job = {"runs-on": "ubuntu-latest", "timeout-minutes": 5,
+                   "steps": [{"run": "echo synthetic check"}]}
+            if dependencies_value is not None:
+                job["needs"] = dependencies_value
+            jobs[job_id] = job
+        return {"on": "push", "permissions": {}, "jobs": jobs}
+
+    def graph_check(self, dependencies, **kwargs):
+        return audit.audit_document(self.graph(dependencies), "test.yml",
+                                    review_job_dependencies=True, **kwargs)
+
+    def test_job_dependency_opt_in_only(self):
+        findings = audit.audit_document(self.graph({"a": "unknown"}), "test.yml")
+        self.assertEqual(findings, [])
+
+    def test_job_dependency_clean_forward_and_diamond(self):
+        self.assertEqual(self.graph_check({"end": ["left", "right"],
+                                           "left": "start", "right": ["start"], "start": None}), [])
+
+    def test_job_dependency_empty_sequence_and_omitted(self):
+        self.assertEqual(self.graph_check({"first": [], "second": None}), [])
+
+    def test_job_dependency_unknown_redacted(self):
+        finding, = self.graph_check({"a": "private_marker"})
+        self.assertEqual((finding.level, finding.code, finding.location),
+                         ("error", "DEP001", "job[1].needs"))
+        self.assertNotIn("private_marker", str(finding))
+
+    def test_job_dependency_exact_match(self):
+        finding, = self.graph_check({"Build": None, "test": "build"})
+        self.assertEqual(finding.code, "DEP001")
+
+    def test_job_dependency_duplicate(self):
+        finding, = self.graph_check({"a": None, "b": ["a", "a"]})
+        self.assertEqual((finding.level, finding.code, finding.location),
+                         ("warning", "DEP002", "job[2].needs"))
+
+    def test_job_dependency_duplicate_unknown(self):
+        findings = self.graph_check({"a": ["missing", "missing"]})
+        self.assertEqual([f.code for f in findings], ["DEP002", "DEP001"])
+
+    def test_job_dependency_self_cycle(self):
+        finding, = self.graph_check({"a": "a"})
+        self.assertEqual((finding.level, finding.code, finding.location),
+                         ("error", "DEP003", "workflow.jobs"))
+
+    def test_job_dependency_cycle_with_downstream(self):
+        findings = self.graph_check({"a": "b", "b": "a", "c": ["a"], "d": None})
+        self.assertEqual([f.code for f in findings], ["DEP003"])
+
+    def test_job_dependency_unknown_without_cycle(self):
+        self.assertEqual([f.code for f in self.graph_check({"a": "b", "b": "missing"})], ["DEP001"])
+
+    def test_job_dependency_unknown_and_known_cycle(self):
+        findings = self.graph_check({"a": ["b", "missing"], "b": "a"})
+        self.assertEqual([f.code for f in findings], ["DEP001", "DEP003"])
+
+    def test_job_dependency_malformed_needs(self):
+        for value in (False, 0, {}, ["a", 1], [None], ["a b"], "", "${{ inputs.name }}"):
+            with self.subTest(value=value), self.assertRaises(audit.InputError):
+                self.graph_check({"a": value})
+
+    def test_job_dependency_null_needs_invalid(self):
+        doc = self.graph({"a": None})
+        doc["jobs"]["a"]["needs"] = None
+        with self.assertRaises(audit.InputError):
+            audit.audit_document(doc, "test.yml", review_job_dependencies=True)
+
+    def test_job_dependency_reusable_caller(self):
+        doc = self.graph({"a": None, "b": "a"})
+        doc["jobs"]["b"] = {"needs": "a", "uses": "example/action/.github/workflows/test.yml@" + "a" * 40}
+        self.assertEqual(audit.audit_document(doc, "test.yml", review_job_dependencies=True), [])
+
+    def test_job_dependency_condition_not_evaluated(self):
+        doc = self.graph({"a": "missing"})
+        doc["jobs"]["a"]["if"] = "always()"
+        finding, = audit.audit_document(doc, "test.yml", review_job_dependencies=True)
+        self.assertEqual(finding.code, "DEP001")
+
+    def test_job_dependency_bounds(self):
+        with patch.object(audit, "MAX_DEP_JOBS", 1):
+            with self.assertRaises(audit.InputError):
+                self.graph_check({"a": None, "b": None})
+        with patch.object(audit, "MAX_DEP_EDGES", 1):
+            with self.assertRaises(audit.InputError):
+                self.graph_check({"a": None, "b": ["a", "a"]})
+
+    def test_job_dependency_long_chain_iterative(self):
+        dependencies = {f"job{i}": (f"job{i-1}" if i else None) for i in range(1_200)}
+        self.assertEqual(self.graph_check(dependencies), [])
+
     def test_value_redaction(self):
         fs = self.check(CLEAN.replace("run: echo test", "uses: demo/private-marker@v1"))
         self.assertNotIn("private-marker", str(fs))
@@ -370,6 +465,25 @@ class FileAndCliTests(unittest.TestCase):
         code, obj = self.run_cli("--review-failure-tolerance", "--matrix-max-parallel", "2", "--fail-on", "warning")
         self.assertEqual(code, 1)
         self.assertEqual([f["code"] for f in obj["findings"]], ["MATRIX001", "FAIL001"])
+
+    def test_job_dependency_cli_compatibility_and_error(self):
+        self.write(CLEAN.replace("    runs-on:", "    needs: absent_marker\n    runs-on:"))
+        self.assertEqual(self.run_cli("--fail-on", "warning")[0], 0)
+        code, obj = self.run_cli("--review-job-dependencies")
+        self.assertEqual((code, obj["schema"], obj["findings"][0]["code"]), (1, 1, "DEP001"))
+        self.assertNotIn("absent_marker", json.dumps(obj))
+
+    def test_job_dependency_cli_malformed_input(self):
+        self.write(CLEAN.replace("    runs-on:", "    needs: null\n    runs-on:"))
+        code, obj = self.run_cli("--review-job-dependencies")
+        self.assertEqual((code, obj["exit_code"], len(obj["input_errors"])), (2, 2, 1))
+
+    def test_bundled_job_dependencies_fixture(self):
+        fixture = Path(__file__).resolve().parents[1] / "examples" / "job-dependencies"
+        findings, errors, count = audit.scan(fixture, review_job_dependencies=True)
+        self.assertEqual((count, errors, [f.code for f in findings]), (1, [], ["DEP002", "DEP001", "DEP003"]))
+        findings, errors, count = audit.scan(fixture)
+        self.assertEqual((count, errors, findings), (1, [], []))
 
     def test_bounded_file(self):
         p = self.directory / "huge.yml"

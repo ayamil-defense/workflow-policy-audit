@@ -17,7 +17,7 @@ try:
 except ImportError:
     yaml = None
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 MAX_BYTES = 1024 * 1024
 MAX_FILES = 200
 MAX_ENTRIES = 10_000
@@ -178,7 +178,7 @@ def parse_workflow(source: str):
     return obj
 
 
-def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_parallel=None, review_failure_tolerance=False, review_job_dependencies=False):
+def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_parallel=None, review_failure_tolerance=False, review_job_dependencies=False, step_max_timeout=None):
     results = []
 
     def add(level, code, location, advice):
@@ -228,6 +228,26 @@ def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_para
             add("warning", "TIME003", location, "Dynamic timeout cannot be evaluated offline.")
         else:
             raise InputError("unsupported job timeout")
+
+    def step_timeout(step, job_limit, location):
+        """Optional per-step literal budget, independent of the default job policy."""
+        if step_max_timeout is None:
+            return
+        if "timeout-minutes" not in step:
+            add("warning", "STEP001", location, "Declare an explicit time budget for this step.")
+            return
+        value = step["timeout-minutes"]
+        if type(value) is int:
+            if not 1 <= value <= 360:
+                raise InputError("step timeout must be in 1..360")
+            if value > step_max_timeout:
+                add("warning", "STEP002", location, "Review step timeout: exceeds the selected policy maximum.")
+            if type(job_limit) is int and value > job_limit:
+                add("warning", "STEP004", location, "Step timeout exceeds its literal enclosing job timeout.")
+        elif expression(value):
+            add("warning", "STEP003", location, "Dynamic step timeout cannot be evaluated offline.")
+        else:
+            raise InputError("unsupported step timeout setting")
 
     def matrix_parallel(job, location):
         """Review explicit per-matrix parallelism without expanding any matrix."""
@@ -351,11 +371,12 @@ def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_para
             if "uses" in step:
                 reference(step["uses"], loc + f".step[{n}].uses")
             failure_tolerance(step, loc + f".step[{n}].continue-on-error")
+            step_timeout(step, job.get("timeout-minutes"), loc + f".step[{n}].timeout-minutes")
     job_dependencies(doc["jobs"])
     return results
 
 
-def scan(root, allowed_write=(), max_timeout=120, matrix_max_parallel=None, review_failure_tolerance=False, review_job_dependencies=False):
+def scan(root, allowed_write=(), max_timeout=120, matrix_max_parallel=None, review_failure_tolerance=False, review_job_dependencies=False, step_max_timeout=None):
     try:
         files = discover(root)
     except InputError as e:
@@ -370,7 +391,7 @@ def scan(root, allowed_write=(), max_timeout=120, matrix_max_parallel=None, revi
             if total_bytes > MAX_TOTAL_BYTES:
                 errors.append({"file": relative, "error": "aggregate input limit exceeded"})
                 break
-            batch = audit_document(parse_workflow(source), relative, allowed_write, max_timeout, matrix_max_parallel, review_failure_tolerance, review_job_dependencies)
+            batch = audit_document(parse_workflow(source), relative, allowed_write, max_timeout, matrix_max_parallel, review_failure_tolerance, review_job_dependencies, step_max_timeout)
             if len(findings) + len(batch) > MAX_FINDINGS:
                 errors.append({"file": relative, "error": "aggregate finding limit exceeded"})
                 break
@@ -390,13 +411,16 @@ def main(argv=None):
     parser.add_argument("--matrix-max-parallel", type=int, help="opt in to explicit matrix parallelism review (1..256)")
     parser.add_argument("--review-failure-tolerance", action="store_true", help="opt in to job/step continue-on-error review")
     parser.add_argument("--review-job-dependencies", action="store_true", help="opt in to literal needs graph review")
+    parser.add_argument("--step-max-timeout", type=int, help="opt in to explicit per-step time budget review (1..360)")
     parser.add_argument("--version", action="version", version=VERSION)
     args = parser.parse_args(argv)
     if not 1 <= args.max_timeout <= 360:
         parser.error("--max-timeout must be 1..360")
     if args.matrix_max_parallel is not None and not 1 <= args.matrix_max_parallel <= 256:
         parser.error("--matrix-max-parallel must be 1..256")
-    findings, errors, count = scan(args.root, args.allow_write, args.max_timeout, args.matrix_max_parallel, args.review_failure_tolerance, args.review_job_dependencies)
+    if args.step_max_timeout is not None and not 1 <= args.step_max_timeout <= 360:
+        parser.error("--step-max-timeout must be 1..360")
+    findings, errors, count = scan(args.root, args.allow_write, args.max_timeout, args.matrix_max_parallel, args.review_failure_tolerance, args.review_job_dependencies, args.step_max_timeout)
     tallies = {level: sum(f.level == level for f in findings) for level in ("error", "warning")}
     exit_code = 2 if errors else int(bool(tallies["error"] or (args.fail_on == "warning" and tallies["warning"])))
     if args.format == "json":

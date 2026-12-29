@@ -1,0 +1,14 @@
+on: [push]
+permissions: {}
+jobs:
+  local:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - run: echo synthetic
+      - run: echo synthetic
+        timeout-minutes: 16
+      - uses: example/example@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        timeout-minutes: ${{ inputs.synthetic }}
+      - run: echo synthetic
+        timeout-minutes: 10

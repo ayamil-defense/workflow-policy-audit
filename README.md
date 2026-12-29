@@ -2,7 +2,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square)](https://www.python.org/)
 [![Scope](https://img.shields.io/badge/Scope-offline%20defensive-178260?style=flat-square)](#scope)
-[![Version](https://img.shields.io/badge/Version-1.3.0-334155?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-1.4.0-334155?style=flat-square)](CHANGELOG.md)
 
 **A small, transparent, local GitHub Actions configuration reviewer.**
 
@@ -19,6 +19,7 @@ Reviewing changes to an automation pipeline can be repetitive. This command prov
 | Permissions | Literal workflow/job declarations and inheritance | The true effective permissions of a running token |
 | Dependencies | Literal external action and reusable workflow pins; container digest-shaped references | Identity, provenance, existence, integrity or safety of the dependency |
 | Time budgets | Explicit runner jobs' integer timeouts and unknown dynamic values | Actual runtime or resource consumption |
+| Step budgets (opt-in) | Explicit `steps[*].timeout-minutes`, selected cap and enclosing literal job budget | Actual duration, combined step duration or timeout enforcement |
 | Matrix concurrency (opt-in) | Explicit literal `strategy.max-parallel` per matrix job | Total jobs, actual simultaneous execution, runner availability or billing |
 | Failure tolerance (opt-in) | Explicit job and step `continue-on-error` declarations | Actual job result, required-check status or branch protection |
 | Job dependency consistency (opt-in) | Literal `needs` references within a single workflow; duplicate, unresolved and cyclic dependencies | Runtime ordering, actual job outcomes, conditional branches or expanded matrices |
@@ -91,6 +92,20 @@ python workflow_policy_audit.py /path/to/local/checkout --review-job-dependencie
 
 The rule accepts an omitted `needs` declaration, a literal job identifier, or a list of literal identifiers (including an empty list). It checks exact identifier matches within the same workflow, warns about repeated entries, and uses bounded iterative graph traversal to report cycles among declared jobs. Missing identifiers and cycles are errors under this opt-in policy; unsupported declaration shapes, including null or expression-shaped values, produce an incomplete input report. Reusable workflow caller dependencies are checked at the caller's level, not recursively. Matrix combinations, conditional `if` expressions, actual execution order, required check configuration and inter-workflow dependencies are not evaluated. Maximum per workflow: 2,000 declared jobs and 10,000 literal dependency entries, including duplicates. Omitting this switch preserves the prior default policy.
 
+To request explicit per-step time budgets for runner jobs, use the opt-in cap:
+
+```sh
+python workflow_policy_audit.py examples/step-budgets --step-max-timeout 10 --fail-on warning
+```
+
+Windows PowerShell:
+
+```powershell
+.\.venv\Scripts\python.exe workflow_policy_audit.py examples\step-budgets --step-max-timeout 10 --format json
+```
+
+The selected integer cap is 1–360 minutes. Omitted step timeouts, values above the cap, dynamic expressions and explicit values above the enclosing literal job timeout receive review warnings. The two upper-bound findings may both apply to one step. Only literal positive integers in 1–360 or expression-shaped values are accepted; other selected declarations produce an incomplete input report. The default remains unchanged. The tool never evaluates expressions, runs commands, totals or estimates step duration, assumes actual enforcement, or visits called workflows. See [official workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstepstimeout-minutes).
+
 These flags adjust only review policy. The audit never grants permissions, modifies your workflow, or changes repository settings. Always keep exceptions narrowly scoped and recorded in your own review process. `write-all` remains an error.
 
 ## Policy rules
@@ -115,6 +130,10 @@ These flags adjust only review policy. The audit never grants permissions, modif
 | DEP001 | Error | Opt-in job dependency review: a literal dependency does not exactly match a declared job identifier in this workflow. |
 | DEP002 | Warning | Opt-in job dependency review: repeated literal dependency entries. |
 | DEP003 | Error | Opt-in job dependency review: a cycle exists among declared jobs. |
+| STEP001 | Warning | No explicit step timeout; select a budget if needed. |
+| STEP002 | Warning | Literal step timeout exceeds the selected maximum. |
+| STEP003 | Warning | Dynamic step timeout requires manual review. |
+| STEP004 | Warning | Literal step timeout exceeds the enclosing literal job timeout. |
 
 An empty `permissions: {}` is a valid explicit declaration. If a job has its own declaration, it is reviewed directly; otherwise the workflow declaration applies for this policy check. The command reports a root declaration once even when jobs override it. A reusable workflow call is checked for a reference pin but not audited recursively, so its timeout is not assumed.
 

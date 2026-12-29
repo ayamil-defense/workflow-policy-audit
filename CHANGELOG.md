@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0 — 2026-12-29
+
+- Add optional `--step-max-timeout N` (1–360) for explicit per-step runner time budgets, dynamic values, and consistency with literal enclosing job timeouts.
+- Four sanitized warning codes, no expression evaluation, execution, recursive traversal or runtime estimation; malformed selected declarations return incomplete reports.
+- Preserve default behavior and JSON schema; add synthetic fixture, regression coverage and Windows usage instructions.
+
 ## 1.3.0 — 2026-12-28
 
 - Add opt-in `--review-job-dependencies` for same-file literal `needs` declarations, including reusable workflow callers.

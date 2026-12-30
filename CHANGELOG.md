@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.0 — 2026-12-30
+
+- Add opt-in `--review-concurrency` for explicit root and job concurrency declarations. Five sanitized review codes cover cancellation, dynamic text, non-ASCII equality, and repeated same-file case-insensitive ASCII group names.
+- Review selected queue and cancellation shapes, including the documented incompatible literal max/true combination. Unsupported selected declarations result in incomplete input reports.
+- Preserve default policy and JSON schema; add synthetic fixture, tests and Windows usage guidance. No expression evaluation, network traversal, cross-file scheduling inference or workflow execution.
+
 ## 1.4.0 — 2026-12-29
 
 - Add optional `--step-max-timeout N` (1–360) for explicit per-step runner time budgets, dynamic values, and consistency with literal enclosing job timeouts.

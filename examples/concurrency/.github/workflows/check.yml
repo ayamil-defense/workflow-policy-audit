@@ -1,0 +1,20 @@
+on: [push]
+permissions: {}
+concurrency:
+  group: Synthetic-Group
+  cancel-in-progress: true
+jobs:
+  first:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: synthetic-group
+    steps:
+      - run: echo synthetic
+  second:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: review-${{ github.ref }}
+      cancel-in-progress: ${{ inputs.synthetic }}
+    steps:
+      - run: echo synthetic

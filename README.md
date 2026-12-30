@@ -2,7 +2,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square)](https://www.python.org/)
 [![Scope](https://img.shields.io/badge/Scope-offline%20defensive-178260?style=flat-square)](#scope)
-[![Version](https://img.shields.io/badge/Version-1.4.0-334155?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-1.5.0-334155?style=flat-square)](CHANGELOG.md)
 
 **A small, transparent, local GitHub Actions configuration reviewer.**
 
@@ -23,6 +23,7 @@ Reviewing changes to an automation pipeline can be repetitive. This command prov
 | Matrix concurrency (opt-in) | Explicit literal `strategy.max-parallel` per matrix job | Total jobs, actual simultaneous execution, runner availability or billing |
 | Failure tolerance (opt-in) | Explicit job and step `continue-on-error` declarations | Actual job result, required-check status or branch protection |
 | Job dependency consistency (opt-in) | Literal `needs` references within a single workflow; duplicate, unresolved and cyclic dependencies | Runtime ordering, actual job outcomes, conditional branches or expanded matrices |
+| Concurrency (opt-in) | Explicit workflow/job group text, cancellation, queue shape and repeated same-file ASCII groups | Actual scheduling, runtime cancellation, computed groups or cross-file conflicts |
 | Input validation | Bounded UTF-8 YAML and selected structural fields | Full GitHub Actions schema validity |
 
 ## Quick start
@@ -106,6 +107,20 @@ Windows PowerShell:
 
 The selected integer cap is 1–360 minutes. Omitted step timeouts, values above the cap, dynamic expressions and explicit values above the enclosing literal job timeout receive review warnings. The two upper-bound findings may both apply to one step. Only literal positive integers in 1–360 or expression-shaped values are accepted; other selected declarations produce an incomplete input report. The default remains unchanged. The tool never evaluates expressions, runs commands, totals or estimates step duration, assumes actual enforcement, or visits called workflows. See [official workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstepstimeout-minutes).
 
+For review of explicit workflow and job concurrency declarations, opt in to the local configuration check:
+
+```sh
+python workflow_policy_audit.py examples/concurrency --review-concurrency --fail-on warning
+```
+
+Windows PowerShell:
+
+```powershell
+.\.venv\Scripts\python.exe workflow_policy_audit.py examples\concurrency --review-concurrency --format json
+```
+
+Omitted concurrency declarations are accepted. A non-empty literal string or mapping with a group is supported. Explicit true cancellation and expression-shaped cancellation are warnings. Dynamic group text (containing an expression opener), non-ASCII group names, and repeated ASCII literal groups compared case-insensitively within the same workflow trigger review warnings. The queue setting accepts the documented literal values single or max; the combination of max and literal true cancellation is an incomplete input report. Missing, null or unsupported selected values are input errors. Repeated group declarations may be intentional and are not proof of a runtime conflict. Expressions are never interpreted, dynamic syntax is not fully validated, and no cross-file group analysis, scheduling, workflow execution, platform changes or called workflow traversal occurs. See the [official GitHub concurrency guidance](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency). The previous default behavior remains unchanged.
+
 These flags adjust only review policy. The audit never grants permissions, modifies your workflow, or changes repository settings. Always keep exceptions narrowly scoped and recorded in your own review process. `write-all` remains an error.
 
 ## Policy rules
@@ -134,6 +149,11 @@ These flags adjust only review policy. The audit never grants permissions, modif
 | STEP002 | Warning | Literal step timeout exceeds the selected maximum. |
 | STEP003 | Warning | Dynamic step timeout requires manual review. |
 | STEP004 | Warning | Literal step timeout exceeds the enclosing literal job timeout. |
+| CONC001 | Warning | Explicit cancellation of an in-progress run or job requires review. |
+| CONC002 | Warning | Dynamic cancellation cannot be evaluated offline. |
+| CONC003 | Warning | Dynamic group text cannot be compared offline. |
+| CONC004 | Warning | Case-insensitive ASCII literal group repeated in this workflow. |
+| CONC005 | Warning | Non-ASCII group equality requires manual review. |
 
 An empty `permissions: {}` is a valid explicit declaration. If a job has its own declaration, it is reviewed directly; otherwise the workflow declaration applies for this policy check. The command reports a root declaration once even when jobs override it. A reusable workflow call is checked for a reference pin but not audited recursively, so its timeout is not assumed.
 

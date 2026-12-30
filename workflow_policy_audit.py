@@ -17,7 +17,7 @@ try:
 except ImportError:
     yaml = None
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 MAX_BYTES = 1024 * 1024
 MAX_FILES = 200
 MAX_ENTRIES = 10_000
@@ -178,7 +178,7 @@ def parse_workflow(source: str):
     return obj
 
 
-def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_parallel=None, review_failure_tolerance=False, review_job_dependencies=False, step_max_timeout=None):
+def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_parallel=None, review_failure_tolerance=False, review_job_dependencies=False, step_max_timeout=None, review_concurrency=False):
     results = []
 
     def add(level, code, location, advice):
@@ -295,6 +295,52 @@ def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_para
         else:
             raise InputError("unsupported continue-on-error setting")
 
+    literal_groups = set()
+
+    def concurrency(mapping, location):
+        """Review selected concurrency declarations without evaluating expressions."""
+        if not review_concurrency or "concurrency" not in mapping:
+            return
+        declaration = mapping["concurrency"]
+        if isinstance(declaration, str):
+            group, cancel, queue = declaration, False, "single"
+        elif isinstance(declaration, dict):
+            group = declaration.get("group")
+            cancel = declaration.get("cancel-in-progress", False)
+            queue = declaration.get("queue", "single")
+        else:
+            raise InputError("unsupported concurrency declaration")
+        if not isinstance(group, str) or not group.strip():
+            raise InputError("concurrency group must be a nonempty string")
+        if queue not in ("single", "max"):
+            raise InputError("unsupported concurrency queue setting")
+        if cancel is True and queue == "max":
+            raise InputError("incompatible concurrency cancellation and queue settings")
+        if cancel is True:
+            add("warning", "CONC001", location + ".cancel-in-progress",
+                "Review whether canceling an in-progress run or job is appropriate.")
+        elif expression(cancel):
+            add("warning", "CONC002", location + ".cancel-in-progress",
+                "Dynamic cancellation cannot be evaluated offline.")
+        elif cancel is not False:
+            raise InputError("unsupported concurrency cancellation setting")
+
+        # Interpolated groups can embed expressions among literal text.
+        if "${{" in group:
+            add("warning", "CONC003", location + ".group",
+                "Dynamic group text cannot be compared offline.")
+        elif not group.isascii():
+            add("warning", "CONC005", location + ".group",
+                "Review non-ASCII group equality manually.")
+        else:
+            # GitHub documents case-insensitive group names. Limit exact
+            # matching to ASCII; never emit group strings or expand expressions.
+            key = group.lower()
+            if key in literal_groups:
+                add("warning", "CONC004", location + ".group",
+                    "Review a case-insensitive literal group repeated in this workflow.")
+            literal_groups.add(key)
+
     def job_dependencies(jobs):
         """Bounded literal needs graph; never interpret conditions or run workflows."""
         if not review_job_dependencies:
@@ -343,12 +389,14 @@ def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_para
         if processed != len(jobs):
             add("error", "DEP003", "workflow.jobs", "Review a cycle in the literal job dependency graph.")
 
+    concurrency(doc, "workflow.concurrency")
     if "permissions" in doc:
         permissions(doc["permissions"], "workflow.permissions")
     for position, (job_id, job) in enumerate(doc["jobs"].items(), 1):
         if not JOB_KEY.fullmatch(job_id) or not isinstance(job, dict):
             raise InputError("invalid job key or mapping")
         loc = f"job[{position}]"
+        concurrency(job, loc + ".concurrency")
         matrix_parallel(job, loc + ".strategy.max-parallel")
         if "permissions" in job:
             permissions(job["permissions"], loc + ".permissions")
@@ -376,7 +424,7 @@ def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_para
     return results
 
 
-def scan(root, allowed_write=(), max_timeout=120, matrix_max_parallel=None, review_failure_tolerance=False, review_job_dependencies=False, step_max_timeout=None):
+def scan(root, allowed_write=(), max_timeout=120, matrix_max_parallel=None, review_failure_tolerance=False, review_job_dependencies=False, step_max_timeout=None, review_concurrency=False):
     try:
         files = discover(root)
     except InputError as e:
@@ -391,7 +439,7 @@ def scan(root, allowed_write=(), max_timeout=120, matrix_max_parallel=None, revi
             if total_bytes > MAX_TOTAL_BYTES:
                 errors.append({"file": relative, "error": "aggregate input limit exceeded"})
                 break
-            batch = audit_document(parse_workflow(source), relative, allowed_write, max_timeout, matrix_max_parallel, review_failure_tolerance, review_job_dependencies, step_max_timeout)
+            batch = audit_document(parse_workflow(source), relative, allowed_write, max_timeout, matrix_max_parallel, review_failure_tolerance, review_job_dependencies, step_max_timeout, review_concurrency)
             if len(findings) + len(batch) > MAX_FINDINGS:
                 errors.append({"file": relative, "error": "aggregate finding limit exceeded"})
                 break
@@ -412,6 +460,7 @@ def main(argv=None):
     parser.add_argument("--review-failure-tolerance", action="store_true", help="opt in to job/step continue-on-error review")
     parser.add_argument("--review-job-dependencies", action="store_true", help="opt in to literal needs graph review")
     parser.add_argument("--step-max-timeout", type=int, help="opt in to explicit per-step time budget review (1..360)")
+    parser.add_argument("--review-concurrency", action="store_true", help="opt in to explicit workflow/job concurrency review")
     parser.add_argument("--version", action="version", version=VERSION)
     args = parser.parse_args(argv)
     if not 1 <= args.max_timeout <= 360:
@@ -420,7 +469,7 @@ def main(argv=None):
         parser.error("--matrix-max-parallel must be 1..256")
     if args.step_max_timeout is not None and not 1 <= args.step_max_timeout <= 360:
         parser.error("--step-max-timeout must be 1..360")
-    findings, errors, count = scan(args.root, args.allow_write, args.max_timeout, args.matrix_max_parallel, args.review_failure_tolerance, args.review_job_dependencies, args.step_max_timeout)
+    findings, errors, count = scan(args.root, args.allow_write, args.max_timeout, args.matrix_max_parallel, args.review_failure_tolerance, args.review_job_dependencies, args.step_max_timeout, args.review_concurrency)
     tallies = {level: sum(f.level == level for f in findings) for level in ("error", "warning")}
     exit_code = 2 if errors else int(bool(tallies["error"] or (args.fail_on == "warning" and tallies["warning"])))
     if args.format == "json":

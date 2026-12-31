@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.0 — 2026-12-31
+
+- Add opt-in `--review-runner-selection`: review explicit self-hosted labels, dynamic runner selection and runner group declarations. Findings contain no runner labels or groups, and no runner discovery, execution or network activity occurs. Default policy unchanged.
+
 ## 1.5.0 — 2026-12-30
 
 - Add opt-in `--review-concurrency` for explicit root and job concurrency declarations. Five sanitized review codes cover cancellation, dynamic text, non-ASCII equality, and repeated same-file case-insensitive ASCII group names.

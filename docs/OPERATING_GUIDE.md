@@ -66,3 +66,7 @@ python workflow_policy_audit.py examples/job-dependencies --review-job-dependenc
 ```
 
 The last three commands intentionally return 1. Review the bounds and limitations in the main README before adapting this tool. Keep a fixed policy version, run synthetic fixtures for new rules, and document why every new finding exists. Never add real secrets, raw client workflow content, externally targeted checks or offensive automation to the fixtures.
+
+### Runner selection
+
+Add `--review-runner-selection` to the existing offline workflow review command. RUNNER001–003 are warning-only trust-boundary review prompts, without outputting runner labels, groups or dynamic text; use `--fail-on warning` for a stricter review gate.

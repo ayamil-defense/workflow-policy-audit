@@ -2,7 +2,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square)](https://www.python.org/)
 [![Scope](https://img.shields.io/badge/Scope-offline%20defensive-178260?style=flat-square)](#scope)
-[![Version](https://img.shields.io/badge/Version-1.5.0-334155?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-1.6.0-334155?style=flat-square)](CHANGELOG.md)
 
 **A small, transparent, local GitHub Actions configuration reviewer.**
 
@@ -265,3 +265,8 @@ CHANGELOG.md                 version history
 The policy is intentionally smaller than those references. It is not a compliance certification, official GitHub product, or substitute for manual review.
 
 Developed by [Ayamil](https://ayamilcoders.com/) [Defense](https://github.com/ayamil-defense).
+
+
+## Runner selection review
+
+Add `--review-runner-selection` when reviewing authorized local workflow declarations. RUNNER001 flags an explicit literal self-hosted label, RUNNER002 flags embedded dynamic selection text, and RUNNER003 flags an explicitly selected group for independent trust-boundary review. Supported selected shapes are literal text, lists and group/labels mappings; unsupported shapes result in an incomplete input report. No label or group value is printed. No runner discovery, contact or execution is performed; this does not establish a runner's actual ownership, trust or availability.

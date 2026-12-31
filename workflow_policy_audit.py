@@ -17,7 +17,7 @@ try:
 except ImportError:
     yaml = None
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 MAX_BYTES = 1024 * 1024
 MAX_FILES = 200
 MAX_ENTRIES = 10_000
@@ -178,7 +178,7 @@ def parse_workflow(source: str):
     return obj
 
 
-def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_parallel=None, review_failure_tolerance=False, review_job_dependencies=False, step_max_timeout=None, review_concurrency=False):
+def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_parallel=None, review_failure_tolerance=False, review_job_dependencies=False, step_max_timeout=None, review_concurrency=False, review_runner_selection=False):
     results = []
 
     def add(level, code, location, advice):
@@ -280,6 +280,35 @@ def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_para
             return False
         stripped = value.strip()
         return stripped.startswith("${{") and stripped.endswith("}}") and bool(stripped[3:-2].strip())
+
+    def runner_selection(value, location):
+        """Selected literal configuration review; never discover or contact runners."""
+        if not review_runner_selection:
+            return
+        group = None
+        if isinstance(value, dict):
+            if not value or set(value) - {"group", "labels"}:
+                raise InputError("unsupported runner selection mapping")
+            if "group" in value:
+                group = value["group"]
+                if not isinstance(group, str) or not group.strip():
+                    raise InputError("runner group must be nonempty text")
+                add("warning", "RUNNER003", location, "Review runner group access and trust boundary separately.")
+            labels = value.get("labels", [])
+            if "labels" in value and labels == []:
+                raise InputError("runner labels must not be empty")
+        else:
+            labels = value
+        if isinstance(labels, str):
+            labels = [labels]
+        if not isinstance(labels, list) or (not labels and group is None):
+            raise InputError("unsupported runner labels setting")
+        if any(not isinstance(label, str) or not label.strip() for label in labels):
+            raise InputError("runner labels must be nonempty text")
+        if any(label.strip().lower() == "self-hosted" for label in labels):
+            add("warning", "RUNNER001", location, "Review the persistent runner trust boundary and workload isolation.")
+        if any("${{" in label for label in labels) or (group is not None and "${{" in group):
+            add("warning", "RUNNER002", location, "Dynamic runner selection cannot be evaluated offline.")
 
     def failure_tolerance(mapping, location):
         """Inspect only explicit continue-on-error declarations, never step code."""
@@ -411,6 +440,7 @@ def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_para
             continue
         if "runs-on" not in job or not isinstance(job.get("steps"), list) or not job["steps"]:
             raise InputError("runner job needs runs-on and nonempty steps")
+        runner_selection(job["runs-on"], loc + ".runs-on")
         timeout(job.get("timeout-minutes"), loc)
         failure_tolerance(job, loc + ".continue-on-error")
         for n, step in enumerate(job["steps"], 1):
@@ -424,7 +454,7 @@ def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_para
     return results
 
 
-def scan(root, allowed_write=(), max_timeout=120, matrix_max_parallel=None, review_failure_tolerance=False, review_job_dependencies=False, step_max_timeout=None, review_concurrency=False):
+def scan(root, allowed_write=(), max_timeout=120, matrix_max_parallel=None, review_failure_tolerance=False, review_job_dependencies=False, step_max_timeout=None, review_concurrency=False, review_runner_selection=False):
     try:
         files = discover(root)
     except InputError as e:
@@ -439,7 +469,7 @@ def scan(root, allowed_write=(), max_timeout=120, matrix_max_parallel=None, revi
             if total_bytes > MAX_TOTAL_BYTES:
                 errors.append({"file": relative, "error": "aggregate input limit exceeded"})
                 break
-            batch = audit_document(parse_workflow(source), relative, allowed_write, max_timeout, matrix_max_parallel, review_failure_tolerance, review_job_dependencies, step_max_timeout, review_concurrency)
+            batch = audit_document(parse_workflow(source), relative, allowed_write, max_timeout, matrix_max_parallel, review_failure_tolerance, review_job_dependencies, step_max_timeout, review_concurrency, review_runner_selection)
             if len(findings) + len(batch) > MAX_FINDINGS:
                 errors.append({"file": relative, "error": "aggregate finding limit exceeded"})
                 break
@@ -461,6 +491,7 @@ def main(argv=None):
     parser.add_argument("--review-job-dependencies", action="store_true", help="opt in to literal needs graph review")
     parser.add_argument("--step-max-timeout", type=int, help="opt in to explicit per-step time budget review (1..360)")
     parser.add_argument("--review-concurrency", action="store_true", help="opt in to explicit workflow/job concurrency review")
+    parser.add_argument("--review-runner-selection", action="store_true", help="opt in to explicit runner trust-boundary and dynamic selection review")
     parser.add_argument("--version", action="version", version=VERSION)
     args = parser.parse_args(argv)
     if not 1 <= args.max_timeout <= 360:
@@ -469,7 +500,7 @@ def main(argv=None):
         parser.error("--matrix-max-parallel must be 1..256")
     if args.step_max_timeout is not None and not 1 <= args.step_max_timeout <= 360:
         parser.error("--step-max-timeout must be 1..360")
-    findings, errors, count = scan(args.root, args.allow_write, args.max_timeout, args.matrix_max_parallel, args.review_failure_tolerance, args.review_job_dependencies, args.step_max_timeout, args.review_concurrency)
+    findings, errors, count = scan(args.root, args.allow_write, args.max_timeout, args.matrix_max_parallel, args.review_failure_tolerance, args.review_job_dependencies, args.step_max_timeout, args.review_concurrency, args.review_runner_selection)
     tallies = {level: sum(f.level == level for f in findings) for level in ("error", "warning")}
     exit_code = 2 if errors else int(bool(tallies["error"] or (args.fail_on == "warning" and tallies["warning"])))
     if args.format == "json":

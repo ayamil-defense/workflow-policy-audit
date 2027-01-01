@@ -2,13 +2,16 @@
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square)](https://www.python.org/)
 [![Scope](https://img.shields.io/badge/Scope-offline%20defensive-178260?style=flat-square)](#scope)
-[![Version](https://img.shields.io/badge/Version-1.6.0-334155?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-1.6.1-334155?style=flat-square)](CHANGELOG.md)
 
 **A small, transparent, local GitHub Actions configuration reviewer.**
 
 > Ayamil Defense · defensive software engineering. This tool reviews literal workflow settings from an authorized local checkout. It never visits a URL, runs a workflow, loads an action, or reads credential stores. A finding is a review prompt, not evidence of an exploitable vulnerability.
 
 [Quick start](#quick-start) · [Policy rules](#policy-rules) · [Example results](#example-results) · [Exit codes](#exit-codes) · [Operating guide](docs/OPERATING_GUIDE.md) · [Changelog](CHANGELOG.md)
+
+
+Permission maps use a bounded supported scope list, including newer documented code-quality, copilot-requests and vulnerability-alerts; unsupported keys and invalid per-scope access levels return an incomplete input result without echoing raw keys. The tool does not query GitHub or infer live permission grants.
 
 ## Why this project exists
 

@@ -17,7 +17,7 @@ try:
 except ImportError:
     yaml = None
 
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 MAX_BYTES = 1024 * 1024
 MAX_FILES = 200
 MAX_ENTRIES = 10_000
@@ -34,8 +34,10 @@ JOB_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*\Z")
 WRITE_KEYS = (
     "actions", "attestations", "checks", "contents", "deployments", "discussions",
     "id-token", "issues", "models", "packages", "pages", "pull-requests",
-    "security-events", "statuses", "artifact-metadata",
+    "security-events", "statuses", "artifact-metadata", "code-quality", "copilot-requests",
 )
+READ_ONLY_KEYS = frozenset(("vulnerability-alerts",))
+WRITE_ONLY_KEYS = frozenset(("id-token", "copilot-requests"))
 
 
 class InputError(ValueError):
@@ -193,8 +195,11 @@ def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_para
             add("warning", "PERM002", location, "Review whether explicit per-scope read permissions would suffice.")
         elif isinstance(value, dict):
             for scope, access in value.items():
-                if access not in ("read", "write", "none"):
-                    raise InputError("unsupported permissions setting")
+                if (scope not in WRITE_KEYS and scope not in READ_ONLY_KEYS
+                        or access not in ("read", "write", "none")
+                        or scope in READ_ONLY_KEYS and access == "write"
+                        or scope in WRITE_ONLY_KEYS and access == "read"):
+                    raise InputError("unsupported permission scope or access level")
                 if access == "write" and scope not in allowed_write:
                     add("error", "PERM003", location, "Review a write scope not explicitly allowed by this policy.")
         else:

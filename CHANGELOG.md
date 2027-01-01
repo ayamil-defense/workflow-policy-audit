@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.1 — 2027-01-01
+
+- Validate supported explicit token permission scopes and their access levels; recognize code-quality and copilot-requests and read-only vulnerability-alerts, and reject invalid read on id-token/copilot-requests. Unknown scope now causes incomplete input, not false compliance.
+
 ## 1.6.0 — 2026-12-31
 
 - Add opt-in `--review-runner-selection`: review explicit self-hosted labels, dynamic runner selection and runner group declarations. Findings contain no runner labels or groups, and no runner discovery, execution or network activity occurs. Default policy unchanged.

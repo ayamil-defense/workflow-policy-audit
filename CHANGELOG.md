@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.0 — 2027-01-02
+
+- Add opt-in same-job exact literal step ID uniqueness checks, sanitized structural findings and selected ID validation. Reject malformed or blank literal run declarations without executing them.
+- Add opt-in local raw-byte SHA-256 fingerprint, byte count and explicit audit coverage in JSON schema 2 or text; retain default schema 1 and existing exit semantics.
+- Add synthetic CLI/validation/coverage tests and matching README and operating guide; no network or runtime access.
+
 ## 1.6.1 — 2027-01-01
 
 - Validate supported explicit token permission scopes and their access levels; recognize code-quality and copilot-requests and read-only vulnerability-alerts, and reject invalid read on id-token/copilot-requests. Unknown scope now causes incomplete input, not false compliance.

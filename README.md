@@ -2,7 +2,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square)](https://www.python.org/)
 [![Scope](https://img.shields.io/badge/Scope-offline%20defensive-178260?style=flat-square)](#scope)
-[![Version](https://img.shields.io/badge/Version-1.6.1-334155?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-1.7.0-334155?style=flat-square)](CHANGELOG.md)
 
 **A small, transparent, local GitHub Actions configuration reviewer.**
 
@@ -27,7 +27,9 @@ Reviewing changes to an automation pipeline can be repetitive. This command prov
 | Failure tolerance (opt-in) | Explicit job and step `continue-on-error` declarations | Actual job result, required-check status or branch protection |
 | Job dependency consistency (opt-in) | Literal `needs` references within a single workflow; duplicate, unresolved and cyclic dependencies | Runtime ordering, actual job outcomes, conditional branches or expanded matrices |
 | Concurrency (opt-in) | Explicit workflow/job group text, cancellation, queue shape and repeated same-file ASCII groups | Actual scheduling, runtime cancellation, computed groups or cross-file conflicts |
-| Input validation | Bounded UTF-8 YAML and selected structural fields | Full GitHub Actions schema validity |
+| Step identifiers (opt-in) | Duplicate exact literal step IDs within each runner job | Runtime output resolution or equality of dynamic values |
+| Evidence (opt-in) | Bounded local file-byte SHA-256 fingerprint and audit coverage | Authenticity, remote state or runtime integrity |
+| Input validation | Bounded UTF-8 YAML and selected structural fields; nonempty string run declarations | Full GitHub Actions schema validity |
 
 ## Quick start
 
@@ -157,6 +159,7 @@ These flags adjust only review policy. The audit never grants permissions, modif
 | CONC003 | Warning | Dynamic group text cannot be compared offline. |
 | CONC004 | Warning | Case-insensitive ASCII literal group repeated in this workflow. |
 | CONC005 | Warning | Non-ASCII group equality requires manual review. |
+| STEPID001 | Error | Repeated exact literal step identifier within one runner job (opt-in). |
 
 An empty `permissions: {}` is a valid explicit declaration. If a job has its own declaration, it is reviewed directly; otherwise the workflow declaration applies for this policy check. The command reports a root declaration once even when jobs override it. A reusable workflow call is checked for a reference pin but not audited recursively, so its timeout is not assumed.
 
@@ -273,3 +276,13 @@ Developed by [Ayamil](https://ayamilcoders.com/) [Defense](https://github.com/ay
 ## Runner selection review
 
 Add `--review-runner-selection` when reviewing authorized local workflow declarations. RUNNER001 flags an explicit literal self-hosted label, RUNNER002 flags embedded dynamic selection text, and RUNNER003 flags an explicitly selected group for independent trust-boundary review. Supported selected shapes are literal text, lists and group/labels mappings; unsupported shapes result in an incomplete input report. No label or group value is printed. No runner discovery, contact or execution is performed; this does not establish a runner's actual ownership, trust or availability.
+
+## Step identifier and local evidence review (v1.7.0)
+
+```sh
+python workflow_policy_audit.py examples/clean --review-step-identifiers --include-evidence --format json
+```
+
+`--review-step-identifiers` checks explicitly declared step IDs in runner jobs independently: identifiers must match the conservative literal pattern `[A-Za-z_][A-Za-z0-9_-]*`. Repeated exact IDs produce STEPID001 at the later step's ordinal; omitted IDs are valid. Invalid selected declarations return exit 2. The tool does not infer case-insensitive runtime equivalence, read action outputs, evaluate expressions, inspect shell commands, or follow called workflows. Non-string and blank `run` declarations are now incomplete input under all policies; a literal multiline command string remains supported but is never executed.
+
+`--include-evidence` additionally provides SHA-256 of the exact bounded local bytes read (including BOM and line endings), byte count, ordinary relative filename, and `audited` or `input_error` status. An entry is included only for a successful bounded byte read within the aggregate budget; discovered/audited/not_audited counts include unreadable and unprocessed candidates. An audited entry may have policy findings. Exit 2 still means incomplete overall. Default JSON schema 1 remains unchanged, and this option selects schema 2 with the new `evidence` object. Fingerprints are not signatures, do not identify remote content, and cannot prove execution or authenticity. They may permit correlation with known files; keep such optional reports private. Reports contain no workflow content or step identifier values.

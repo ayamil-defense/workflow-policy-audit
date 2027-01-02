@@ -45,7 +45,7 @@ python workflow_policy_audit.py /path/to/authorized/repo --format json > audit-r
 On PowerShell, use the same switch after the Python executable path; inspect `$LASTEXITCODE` immediately following the command, or `echo $?` in a POSIX shell. Keep a record of the command policy flags alongside the report. Re-run the same flags after changes and compare rule codes and source positions.
 
 Report fields:
-- `schema`: output contract version (1).
+- `schema`: output contract version (1 by default; 2 with explicit `--include-evidence`).
 - `files`: number of discovered candidate files, even when later processing stops due to a limit.
 - `counts`: number of policy errors and warnings, not parser errors.
 - `findings`: fixed advice with relative filename and structural location.
@@ -70,3 +70,9 @@ The last three commands intentionally return 1. Review the bounds and limitation
 ### Runner selection
 
 Add `--review-runner-selection` to the existing offline workflow review command. RUNNER001–003 are warning-only trust-boundary review prompts, without outputting runner labels, groups or dynamic text; use `--fail-on warning` for a stricter review gate.
+
+### Step identifiers and evidence coverage
+
+Run `python workflow_policy_audit.py examples/clean --review-step-identifiers --include-evidence --format json`. Repeated exact literal IDs in the same runner job produce STEPID001 at the later structural step ordinal, never the real identifier. IDs in different jobs and omitted IDs are valid; invalid selected declarations produce exit 2. The conservative supported pattern is `[A-Za-z_][A-Za-z0-9_-]*`; dynamic expressions, runtime output access, and case-equivalence assumptions are outside scope. A `run` declaration must be a nonempty string, including a valid multiline string; no command execution or content inspection occurs.
+
+When requested, JSON schema 2 adds `evidence`: algorithm, basis, discovered, audited, not_audited, and files containing relative name, raw byte count, SHA-256 and audited/input_error status. Text output includes the same coverage and fingerprints. The exact bytes, including UTF-8 BOM/line endings, are fingerprinted locally from the same bounded read used for parsing. Unreadable or aggregate-limit-exceeding candidates are not fingerprinted. Audited means parsing and policy review completed, even if policy findings occurred. A comparison from the same flags and same bytes is reproducible; a match is not evidence of remote identity, authenticity or a trusted execution. Never treat incomplete results as compliance. Optional fingerprints can correlate against known materials: handle them as private evidence, not public badges.

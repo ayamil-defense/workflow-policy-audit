@@ -6,6 +6,7 @@ import copy
 from collections import deque
 from dataclasses import asdict, dataclass
 import json
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -17,7 +18,7 @@ try:
 except ImportError:
     yaml = None
 
-VERSION = "1.6.1"
+VERSION = "1.7.0"
 MAX_BYTES = 1024 * 1024
 MAX_FILES = 200
 MAX_ENTRIES = 10_000
@@ -82,7 +83,7 @@ class Finding:
     advice: str
 
 
-def read_file(path: Path) -> str:
+def read_file_bytes(path: Path) -> bytes:
     """Bounded ordinary file read, no symlinks or Windows reparse points."""
     try:
         before = path.lstat()
@@ -101,9 +102,21 @@ def read_file(path: Path) -> str:
             if (len(data) > MAX_BYTES or len(data) != opened.st_size
                     or (after.st_size, after.st_mtime_ns) != (opened.st_size, opened.st_mtime_ns)):
                 raise InputError("file changed or was too large")
-        return data.decode("utf-8-sig")
-    except (OSError, UnicodeError) as exc:
+        return data
+    except OSError as exc:
         raise InputError("cannot read bounded UTF-8 file") from exc
+
+
+def decode_source(data: bytes) -> str:
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeError as exc:
+        raise InputError("cannot read bounded UTF-8 file") from exc
+
+
+def read_file(path: Path) -> str:
+    """Compatibility entry point for a bounded decoded workflow."""
+    return decode_source(read_file_bytes(path))
 
 
 def is_reparse(info):
@@ -180,7 +193,7 @@ def parse_workflow(source: str):
     return obj
 
 
-def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_parallel=None, review_failure_tolerance=False, review_job_dependencies=False, step_max_timeout=None, review_concurrency=False, review_runner_selection=False):
+def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_parallel=None, review_failure_tolerance=False, review_job_dependencies=False, step_max_timeout=None, review_concurrency=False, review_runner_selection=False, review_step_identifiers=False):
     results = []
 
     def add(level, code, location, advice):
@@ -448,9 +461,20 @@ def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_para
         runner_selection(job["runs-on"], loc + ".runs-on")
         timeout(job.get("timeout-minutes"), loc)
         failure_tolerance(job, loc + ".continue-on-error")
+        identifiers = set()
         for n, step in enumerate(job["steps"], 1):
             if not isinstance(step, dict) or ("uses" in step) == ("run" in step):
                 raise InputError("step must have exactly one uses or run key")
+            if "run" in step and (not isinstance(step["run"], str) or not step["run"].strip()):
+                raise InputError("run must be a nonempty literal string")
+            if review_step_identifiers and "id" in step:
+                identifier = step["id"]
+                if not isinstance(identifier, str) or not JOB_KEY.fullmatch(identifier):
+                    raise InputError("unsupported step identifier")
+                if identifier in identifiers:
+                    add("error", "STEPID001", loc + f".step[{n}].id",
+                        "Review a repeated literal step identifier in this job.")
+                identifiers.add(identifier)
             if "uses" in step:
                 reference(step["uses"], loc + f".step[{n}].uses")
             failure_tolerance(step, loc + f".step[{n}].continue-on-error")
@@ -459,7 +483,7 @@ def audit_document(doc, name, allowed_write=(), max_timeout=120, matrix_max_para
     return results
 
 
-def scan(root, allowed_write=(), max_timeout=120, matrix_max_parallel=None, review_failure_tolerance=False, review_job_dependencies=False, step_max_timeout=None, review_concurrency=False, review_runner_selection=False):
+def scan(root, allowed_write=(), max_timeout=120, matrix_max_parallel=None, review_failure_tolerance=False, review_job_dependencies=False, step_max_timeout=None, review_concurrency=False, review_runner_selection=False, review_step_identifiers=False, evidence=None):
     try:
         files = discover(root)
     except InputError as e:
@@ -468,17 +492,25 @@ def scan(root, allowed_write=(), max_timeout=120, matrix_max_parallel=None, revi
     total_bytes = 0
     for f in files:
         relative = ".github/workflows/" + f.name
+        entry = None
         try:
-            source = read_file(f)
-            total_bytes += len(source.encode("utf-8"))
+            raw = read_file_bytes(f)
+            total_bytes += len(raw)
             if total_bytes > MAX_TOTAL_BYTES:
                 errors.append({"file": relative, "error": "aggregate input limit exceeded"})
                 break
-            batch = audit_document(parse_workflow(source), relative, allowed_write, max_timeout, matrix_max_parallel, review_failure_tolerance, review_job_dependencies, step_max_timeout, review_concurrency, review_runner_selection)
+            if evidence is not None:
+                entry = {"file": relative, "bytes": len(raw),
+                         "sha256": hashlib.sha256(raw).hexdigest(), "status": "input_error"}
+                evidence.append(entry)
+            source = decode_source(raw)
+            batch = audit_document(parse_workflow(source), relative, allowed_write, max_timeout, matrix_max_parallel, review_failure_tolerance, review_job_dependencies, step_max_timeout, review_concurrency, review_runner_selection, review_step_identifiers)
             if len(findings) + len(batch) > MAX_FINDINGS:
                 errors.append({"file": relative, "error": "aggregate finding limit exceeded"})
                 break
             findings.extend(batch)
+            if entry is not None:
+                entry["status"] = "audited"
         except InputError as e:
             errors.append({"file": relative, "error": str(e)})
     return findings, errors, len(files)
@@ -497,6 +529,10 @@ def main(argv=None):
     parser.add_argument("--step-max-timeout", type=int, help="opt in to explicit per-step time budget review (1..360)")
     parser.add_argument("--review-concurrency", action="store_true", help="opt in to explicit workflow/job concurrency review")
     parser.add_argument("--review-runner-selection", action="store_true", help="opt in to explicit runner trust-boundary and dynamic selection review")
+    parser.add_argument("--review-step-identifiers", action="store_true",
+                        help="opt in to literal same-job step identifier uniqueness review")
+    parser.add_argument("--include-evidence", action="store_true",
+                        help="opt in to local raw-byte fingerprints and audit coverage")
     parser.add_argument("--version", action="version", version=VERSION)
     args = parser.parse_args(argv)
     if not 1 <= args.max_timeout <= 360:
@@ -505,19 +541,33 @@ def main(argv=None):
         parser.error("--matrix-max-parallel must be 1..256")
     if args.step_max_timeout is not None and not 1 <= args.step_max_timeout <= 360:
         parser.error("--step-max-timeout must be 1..360")
-    findings, errors, count = scan(args.root, args.allow_write, args.max_timeout, args.matrix_max_parallel, args.review_failure_tolerance, args.review_job_dependencies, args.step_max_timeout, args.review_concurrency, args.review_runner_selection)
+    evidence = [] if args.include_evidence else None
+    findings, errors, count = scan(args.root, args.allow_write, args.max_timeout, args.matrix_max_parallel, args.review_failure_tolerance, args.review_job_dependencies, args.step_max_timeout, args.review_concurrency, args.review_runner_selection, args.review_step_identifiers, evidence)
+    evidence_report = None
+    if evidence is not None:
+        audited = sum(row["status"] == "audited" for row in evidence)
+        evidence_report = {"algorithm": "sha256", "basis": "raw_local_file_bytes",
+                           "discovered": count, "audited": audited,
+                           "not_audited": count - audited, "files": evidence}
     tallies = {level: sum(f.level == level for f in findings) for level in ("error", "warning")}
     exit_code = 2 if errors else int(bool(tallies["error"] or (args.fail_on == "warning" and tallies["warning"])))
     if args.format == "json":
-        print(json.dumps({"schema": 1, "files": count, "counts": tallies,
-                          "findings": [asdict(f) for f in findings], "input_errors": errors,
-                          "exit_code": exit_code}, ensure_ascii=True, indent=2))
+        report = {"schema": 2 if args.include_evidence else 1, "files": count, "counts": tallies,
+                  "findings": [asdict(f) for f in findings], "input_errors": errors,
+                  "exit_code": exit_code}
+        if evidence_report is not None:
+            report["evidence"] = evidence_report
+        print(json.dumps(report, ensure_ascii=True, indent=2))
     else:
         for f in findings:
             print(f"{f.level.upper()} {f.code} {json.dumps(f.file)} {f.location}: {f.advice}")
         for e in errors:
             print(f"INPUT {json.dumps(e['file'])}: {e['error']}")
         print(f"Files: {count}; errors: {tallies['error']}; warnings: {tallies['warning']}; input errors: {len(errors)}.")
+        if evidence_report is not None:
+            print(f"Evidence: {evidence_report['audited']}/{count} candidates audited; SHA-256 of bounded local file bytes only.")
+            for row in evidence:
+                print(f"EVIDENCE {json.dumps(row['file'])} {row['status']} {row['bytes']} bytes {row['sha256']}")
     return exit_code
 
 
